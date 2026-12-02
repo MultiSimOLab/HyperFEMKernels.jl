@@ -435,39 +435,41 @@ gop(res, jac, U, V) = get_algebraic_operator(FEOperator(res, jac, U, V))
         end
     end
 
-    @testset "HyperFEM's state interface with backend=:compiled (CellState(model, dΩ; backend), update_state!(model, ...; backend))" begin
+    @testset "HyperFEM's states: KernelState(model, dΩ) updated by the engine, CellState(model, dΩ) by Gridap" begin
         PM = HyperFEM.PhysicalModels
-        if !isdefined(PM, :new_state)
-            @info "HyperFEM without the kernel backend of the states (needs HyperFEM ≥ 0.0.7): state interface tests skipped"
+        if !isdefined(PM, :initial_state)
+            @info "HyperFEM before `initial_state` (the storage of the states chooses the update): state tests skipped"
         else
             geometry = CartesianDiscreteModel((0, 0.05, 0, 0.005, 0, 0.002), (5, 2, 2))
             model = GeneralizedMaxwell(NeoHookean3D(μ=13446.1, λ=0.0) + VolumetricEnergy(λ=2.5e6),
                                        ViscousPolyconvex(μ=11053.7, τ=151.68), ViscousPolyconvex(μ=30480.1, τ=7.0731))
-            em = ElectroMechModel(IdealDielectric(ε=1.0), model)          # the kwarg goes through the composed models
+            em = ElectroMechModel(IdealDielectric(ε=1.0), model)          # through a composite model
             update_time_step!(model, 0.01)
             Ω = Triangulation(geometry); dΩ = Measure(Ω, 2)
             F, _, _ = get_Kinematics(Kinematics(Mechano, Solid))
             V = TestFESpace(geometry, ReferenceFE(lagrangian, VectorValue{3,Float64}, 1), conformity=:H1)
-            uh = FEFunction(V, 1e-3 .* randn(num_free_dofs(V))); uh⁻ = FEFunction(V, 1e-3 .* randn(num_free_dofs(V)))
+            # displacements of 10% of the smallest element size: det F in about [0.7, 1.3] for any seed
+            uh = FEFunction(V, 1e-4 .* randn(num_free_dofs(V))); uh⁻ = FEFunction(V, 1e-4 .* randn(num_free_dofs(V)))
             Fh = F ∘ ∇(uh)'; Fh⁻ = F ∘ ∇(uh⁻)'
             dense(s::CellState) = reduce(hcat, s.values); dense(s::KernelState) = s.values
             same(a, b) = maximum(norm, dense(a) - dense(b)) <= 1e-12 * max(1.0, maximum(norm, dense(b)))
+            Cv0 = TensorValue(1.1, 0.0, 0.0, 0.0, 1/sqrt(1.1), 0.0, 0.0, 0.0, 1/sqrt(1.1)) # pre-strained viscous state
             Ag = CellState(model, dΩ)                                    # Gridap's storage and loop (reference)
-            Ak = CellState(model, dΩ; backend=:compiled)                   # KernelStates: the engine, with any backend
-            Ac = CellState(model, dΩ)                                    # Gridap's storage, the engine's loop
-            Ae = CellState(em, dΩ; backend=:compiled)
-            @test all(s -> s isa KernelState, Ak) && all(s -> s isa KernelState, Ae) && all(s -> s isa CellState, Ac)
-            @test_throws ErrorException CellState(model, dΩ; backend=:other)
+            Ak = KernelState(model, dΩ)                                  # dense storage, the engine's loop
+            Ae = KernelState(em, dΩ)
+            Ag0 = CellState(model, Cv0, dΩ); Ak0 = KernelState(model, Cv0, dΩ)   # one initial value for both branches
+            @test all(s -> s isa KernelState, Ak) && all(s -> s isa KernelState, Ae) && all(s -> s isa CellState, Ag)
+            @test all(same(a, g) for (a, g) in zip(Ak0, Ag0)) && !any(same(a, g) for (a, g) in zip(Ak0, Ag))
             for _ in 1:2
                 update_state!(model, Ag, Fh, Fh⁻)
                 update_state!(model, Ak, Fh, Fh⁻)
-                update_state!(model, Ac, Fh, Fh⁻; backend=:compiled)
-                update_state!(em, Ae, Fh, nothing, Fh⁻; backend=:compiled)        # (state, F, E, Fn)
+                update_state!(em, Ae, Fh, nothing, Fh⁻)                  # (state, F, E, Fn)
+                update_state!(model, Ag0, Fh, Fh⁻)
+                update_state!(model, Ak0, Fh, Fh⁻)
                 @test all(same(a, g) for (a, g) in zip(Ak, Ag))
-                @test all(same(a, g) for (a, g) in zip(Ac, Ag))
                 @test all(same(a, g) for (a, g) in zip(Ae, Ag))
+                @test all(same(a, g) for (a, g) in zip(Ak0, Ag0))
             end
-            @test_throws ErrorException update_state!(model, Ac, Fh, Fh⁻; backend=:other)
         end
     end
 end
