@@ -199,9 +199,9 @@ comp_model = StaticNonlinearModel(res, jac, U, V, D_bc; nls = nls_, backend = :c
 x = solve!(comp_model; stepping = (nsteps = 5, maxbisec = 5), post = post_model)
 ```
 
-`StaticLinearModel` accepts the same keyword, and `CellState(model, dΩ; backend = :compiled)` /
-`update_state!(model, states, args...; backend = :compiled)` move the internal variables of HyperFEM's
-visco-elastic models to the engine.
+`StaticLinearModel` accepts the same keyword. The internal variables of HyperFEM's visco-elastic models are
+updated by the engine when they are stored as `KernelState(model, dΩ)` (instead of `CellState(model, dΩ)`):
+`update_state!(model, states, args...)` runs with the kernels for them, whatever the backend of the forms.
 
 ### Matrix-free Jacobian
 
