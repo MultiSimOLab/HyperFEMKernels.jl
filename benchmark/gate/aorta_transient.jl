@@ -67,10 +67,11 @@ function aorta_p1p1_operator(backend::Symbol; nsteps=3)
     jac(ctx) = (cu = ctx[1]; ((u, p), (du, dp), (v, q)) -> a_form(advecting(cu), cu.u⁻, (du, dp), δ∂t(cu, du), (v, q)))
     nls = NewtonRaphson(LUSolver(); verbose=0)
     flux(uh, i) = sum(∫(uh ⋅ no[i])dΓo[i])
-    tm = TransientModel(res, jac, U, V, D_bc; scheme=BDF(2), tangent_update=:step, nls, backend, internal=(xh, xh⁻) -> (Pcn .= Pc))
+    tm = TransientModel(res, jac, U, V, D_bc; scheme=BDF(2), tangent_update=:step, nls, backend)
     windkessel!(tn, Δt) = (un = get_state(tm)[1]; for i in eachindex(outs); Pc[i] = (Pcn[i] + Δt * flux(un, i) / C[i]) / (1 + Δt / (R[i] * C[i])); end)
-    post = PostProcessor(tm, p -> nothing; is_vtk=false, filepath=mktempdir())
-    solve!(tm; stepping=TimeStepping(; Δt=0.005, t_end=nsteps * 0.005), post, presolver=windkessel!)
+    post = PostProcessor(p -> nothing, tm)
+    solve!(tm; stepping=TimeStepping(; Δt=0.005, t_end=nsteps * 0.005), post, presolver=windkessel!,
+           on_converged=(xh, xh⁻) -> (Pcn .= Pc))
     c = tm.caches; o = c.op
     mop = HyperFEM.ComputationalModels._model_operator(tm.hooks, tm.spaces, o, o.structured)
     A, bvec = c.nls_cache.A, c.nls_cache.b
