@@ -167,7 +167,7 @@ all_affine(geo::GeoTable) = geo.affine || all(geo.cellaff)
     TensorValue{D,D,Float64,D * D}(ntuple(i -> ((a, b) = ((i - 1) % D + 1, (i - 1) ÷ D + 1); a <= d && b <= d ? Float64(h[a, b]) : 0.0), Val(D * D)))
 
 "Scalar nodal shape functions of one field at the quadrature points and the local dof layout.
-`T` is the value type of the field (`Float64` or `VectorValue{nc,Float64}`)."
+`T` is the value type of the field (`Float64`, `VectorValue{nc,Float64}` or `TensorValue{n₁,n₂,Float64}`)."
 struct FieldTable{D,T,NN,NC,CONTIG} <: AbstractFieldTable{D,T,NN,NC,CONTIG}
     nn::Int                                   # nodes
     nc::Int                                   # components
@@ -207,8 +207,10 @@ function FieldTable(space::SingleFieldFESpace, xq::AbstractVector, D::Int)
         end
     end
     scalar(q, j) = nc == 1 ? vals[q, j] : vals[q, j][comp[j]]
-    sgrad(q, j) = VectorValue{D,Float64}(ntuple(J -> J > dc ? 0.0 : nc == 1 ? grads[q, j][J] : grads[q, j][J, comp[j]], D))
-    shess(q, j, a, b) = (a > dc || b > dc) ? 0.0 : nc == 1 ? Float64(hess[q, j][a, b]) : Float64(hess[q, j][a, b, comp[j]])
+    # derivatives of component c by linear (column-major) index: [J, c] of a vector field's gradient is
+    # also [J, i, k] of a tensor field's (c = i + n₁(k - 1)), and likewise for the Hessian
+    sgrad(q, j) = VectorValue{D,Float64}(ntuple(J -> J > dc ? 0.0 : grads[q, j].data[J+dc*(comp[j]-1)], D))
+    shess(q, j, a, b) = (a > dc || b > dc) ? 0.0 : Float64(hess[q, j].data[a+dc*(b-1)+dc*dc*(comp[j]-1)])
     keyof(j) = [scalar(q, j) for q in axes(vals, 1)]
     reps = Vector{Float64}[]          # one representative key per node (approximate matching:
     node = zeros(Int, nd)             # Gridap evaluates each component with its own round-off)
