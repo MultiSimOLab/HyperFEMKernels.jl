@@ -6,11 +6,12 @@
 
 uniform_groups(op) = [g for g in op.jgroups if HK.is_uniform(g)]
 function general_jacobian(op, x)
+    prev = HK.UNIFORM_CELLS[]
     HK.UNIFORM_CELLS[] = false
     try
         return Algebra.jacobian(op, x)
     finally
-        HK.UNIFORM_CELLS[] = true
+        HK.UNIFORM_CELLS[] = prev
     end
 end
 
@@ -37,11 +38,12 @@ end
 @testset "uniform Jacobian equals Gridap and the general path" begin
     k2 = 40.0
     cases = Any[]
-    # scalar Q2 on a Cartesian grid, with a Robin term on part of the boundary (a boundary group)
+    # scalar Q2 on a Cartesian grid with a Robin term on the whole boundary: one boundary group per face class,
+    # each integrating only some of the faces of the triangulation (its columns are all of them)
     let model = CartesianDiscreteModel((0, 1, 0, 1), (8, 6))
-        Ω = Triangulation(model); dΩ = Measure(Ω, 4); Γ = BoundaryTriangulation(model; tags=[6]); dΓ = Measure(Γ, 4)
-        V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=[7]); U = TrialFESpace(V, 1.0)
-        a(u, v) = ∫(∇(v) ⋅ ∇(u) - k2 * (v * u))dΩ + ∫(3.0 * (v * u))dΓ
+        Ω = Triangulation(model); dΩ = Measure(Ω, 4); Γ = BoundaryTriangulation(model); dΓ = Measure(Γ, 4)
+        V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2)); U = TrialFESpace(V)
+        a(u, v) = ∫(∇(v) ⋅ ∇(u) - k2 * (v * u))dΩ + 3.0 * ∫(v * u)dΓ
         push!(cases, ("Q2 + Robin", U, V, (u, v) -> a(u, v) - ∫(v)dΩ, (u, du, v) -> a(du, v), 1))
     end
     # P3 on triangles (two classes; edge dofs with orientations)
@@ -68,7 +70,11 @@ end
         A = Algebra.jacobian(op, x)
         Ag = Algebra.jacobian(get_algebraic_operator(FEOperator(res, jac, U, V)), x)
         @test norm(A - Ag) <= TOL * norm(Ag)
-        @test norm(A - general_jacobian(op, x)) <= TOL * norm(A)
+        @test norm(A - general_jacobian(op, x)) <= 1e-13 * norm(A)
+        if name == "Q2 + Robin"           # the boundary groups are uniform and integrate a part of their columns
+            gb = [g for g in uniform_groups(op) if num_cell_dims(g.trian) == 1]
+            @test !isempty(gb) && all(g -> length(g.ucells) < size(g.geo.coords, 2), gb)
+        end
     end
 end
 

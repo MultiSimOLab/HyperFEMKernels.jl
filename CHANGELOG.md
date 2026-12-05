@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **One element matrix per cell shape.** When the cells of a Jacobian group are translates of at most 8 shapes
+  (detected once from the node coordinates, with the round-off tolerance of the affine-cell detection) and the
+  integrand reads only test and trial functions and numbers (no unknown, no data that changes from cell to cell),
+  the element matrix of each shape is computed on one cell at every assembly (so it follows `update`) and added at
+  the positions of every cell, on one task. Gridap does the same on Cartesian grids with constant coefficients,
+  where the compiled Jacobian was slower (2D Q2 64², 1 thread: 3.55 ms, Gridap 1.01 ms → 0.10 ms; 3D Q2 24³:
+  260 → 3.3 ms, Gridap 40 ms; 3D Q1 24³: 21 → 0.25 ms, Gridap 2.4 ms; P2 tetrahedra 12³: 20 → 0.31 ms; Mac M5 Max,
+  Julia 1.13). It also applies to unstructured copies of such meshes and to simplexified ones. Results change at
+  round-off level and no longer depend on the number of threads on this path. `HFK_UNIFORM_CELLS=0` disables it.
+
 ## 0.2.6
 
 - **Factorised Jacobians.** A Jacobian term of the form c·W(N(A, B)), with A depending only on the test function,

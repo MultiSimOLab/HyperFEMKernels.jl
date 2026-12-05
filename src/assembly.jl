@@ -95,9 +95,10 @@ mutable struct Group{NSV,NSU,PF,TT,AUX,SV,SU,D,NF,LF,JF,UU,RB,GW} <: AbstractGro
 end
 
 """
-Whether the Jacobian of group `g` is assembled from one element matrix per geometry class (`uniform_jacobian!`):
-the cells are translates of a few shapes (`geometry_classes`) and the integrand reads nothing that changes from
-cell to cell (no unknown, no auxiliary data). Disabled with `HFK_UNIFORM_CELLS=0`.
+Whether group `g` qualifies for a Jacobian assembled from one element matrix per geometry class
+(`uniform_jacobian!`): the cells are translates of a few shapes (`geometry_classes`) and the integrand reads
+nothing that changes from cell to cell (no unknown, no auxiliary data). `run_cells!` takes that path only when,
+besides, the fields have no dof signs (H(div)) and `HFK_UNIFORM_CELLS` is not `0`.
 """
 is_uniform(g) = false
 is_uniform(g::Group) = !isempty(g.reps)
@@ -1483,9 +1484,9 @@ function uniform_jacobian!(nzv, op::KernelOperator, g::Group, x, dvals)
         end
     end
     # the scatter runs on the calling task, cells in their natural order: it costs about one read and one add
-    # per matrix entry, and splitting it into short tasks made the next (threaded) assemblies slower on macOS
-    # (measured: 3D Q2 residual with 4 threads 8.1 → 11.7 ms after a split scatter); one task also makes the
-    # result independent of the number of threads
+    # per matrix entry, and the result does not depend on the number of threads. A scatter split into short tasks
+    # was measured to slow down the next threaded residual on macOS in some runs (Mac M5 Max, Julia 1.13, 3D Q2
+    # 24³, 4 threads: 8.1–8.9 → 11.4–12.5 ms; not reproduced in others), so it is kept on one task
     scatter_uniform!(nzv, op.pattern.nzpos, g, ndl^2)
     nothing
 end
