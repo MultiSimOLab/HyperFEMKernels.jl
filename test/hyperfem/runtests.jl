@@ -362,7 +362,8 @@ gop(res, jac, U, V) = get_algebraic_operator(FEOperator(res, jac, U, V))
             l(v) = ∫(f ⋅ v)dΩ
             l2(v) = ∫(VectorValue(0.3, 0.0, 0.1) ⋅ v)dΩ
             spaces(Λ=1.0) = (V = TestFESpace(Ω, reffe, D_bc, conformity=:H1); (TrialFESpace(V, D_bc, Λ), V))
-            system(m) = (m.caches.K, m.caches.b)
+            # HyperFEM assembles the model at its first solve (since HyperFEM.jl#356): assemble before reading
+            system(m) = (isdefined(CM, :ensure_assembled!) && CM.ensure_assembled!(m); (m.caches.K, m.caches.b))
             @test_throws ErrorException StaticLinearModel(l, a, spaces()..., D_bc; backend=:other)
 
             # 1. lf + bf: K and b at construction, solution, re-assembly with other Dirichlet values
