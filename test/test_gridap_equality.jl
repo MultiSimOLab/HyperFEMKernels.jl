@@ -125,8 +125,12 @@ begin
         V = FESpace(Ω, ReferenceFE(lagrangian, TensorValue{D,D,Float64,D * D}, order), conformity=:H1)
         A = TensorValue{D,D}(ntuple(i -> 0.3 * i, D * D))
         nofallback(op) = isempty(op.fallback.rtrians) && isempty(op.fallback.jtrians)
-        res(u, v) = ∫(v ⊙ ∇(uh) + v ⊙ (u ⋅ u) + ∇(v) ⊙ ∇(u) + (∇ ⋅ v) ⋅ (∇ ⋅ u) + 0.1 * (tr(u) * tr(u)) * tr(v) + v ⊙ A)dΩ
-        jac(u, du, v) = ∫(v ⊙ (du ⋅ u + u ⋅ du) + ∇(v) ⊙ ∇(du) + (∇ ⋅ v) ⋅ (∇ ⋅ du) + 0.2 * tr(u) * tr(du) * tr(v))dΩ
+        # tr(u) * (∇v ⊙ ∇u) is not linear in the state: it skips the linear-map shortcut and evaluates the Hessian
+        # slot type of the field (81 entries in 3D), whose zero allocated with Gridap's `zero`
+        res(u, v) = ∫(v ⊙ ∇(uh) + v ⊙ (u ⋅ u) + ∇(v) ⊙ ∇(u) + (∇ ⋅ v) ⋅ (∇ ⋅ u) + 0.1 * (tr(u) * tr(u)) * tr(v) + v ⊙ A +
+                      0.1 * tr(u) * (∇(v) ⊙ ∇(u)))dΩ
+        jac(u, du, v) = ∫(v ⊙ (du ⋅ u + u ⋅ du) + ∇(v) ⊙ ∇(du) + (∇ ⋅ v) ⋅ (∇ ⋅ du) + 0.2 * tr(u) * tr(du) * tr(v) +
+                          0.1 * tr(du) * (∇(v) ⊙ ∇(u)) + 0.1 * tr(u) * (∇(v) ⊙ ∇(du)))dΩ
         hres(u, v) = ∫(∇∇(v) ⊙ ∇∇(u) + v ⊙ u)dΩ
         hjac(u, du, v) = ∫(∇∇(v) ⊙ ∇∇(du) + v ⊙ du)dΩ
         x = rand(num_free_dofs(V))

@@ -193,7 +193,6 @@ its gradient (`HG`) and/or its Hessian (`HH`). What is not used is not computed.
 struct FieldUse{HV,HG,HH} end
 has_hess(::FieldUse{HV,HG,HH}) where {HV,HG,HH} = HH
 
-
 """
     field_point_values(t, xl, off, q, iJt, Jt, Φ, use) -> (u, ∇u, ∇∇u)
 
@@ -224,7 +223,7 @@ and the reference tables, in a single pass over the nodes. `Φ` is the curvature
     end
     M = _smat(iJt)
     g = (HG || HH) ? M * transpose(G) : zero(SMatrix{D,NC,Float64,D * NC})   # [J,c]
-    HH || return (_field_values(T, v, g)..., zero(hess_type(T, Val(D))))
+    HH || return (_field_values(T, v, g)..., zero_value(hess_type(T, Val(D))))
     (_field_values(T, v, g)..., physical_hessian(T, Hr, g, M, Φ))
 end
 @inline _field_values(::Type{Float64}, v::SVector{1}, g::SMatrix{D,1}) where {D} =

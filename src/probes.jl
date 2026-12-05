@@ -129,6 +129,15 @@ hess_type(::Type{<:Real}, ::Val{D}) where {D} = TensorValue{D,D,Float64,D * D}
 hess_type(::Type{<:VectorValue{N}}, ::Val{D}) where {D,N} = ThirdOrderTensorValue{D,D,N,Float64,D * D * N}
 hess_type(::Type{<:TensorValue{N1,N2}}, ::Val{D}) where {D,N1,N2} = HighOrderTensorValue{Tuple{D,D,N1,N2},Float64,4,D * D * N1 * N2}
 
+"""
+    zero_value(V)
+
+Zero of a `MultiValue` type, built with `ntuple(…, Val(L))`. Gridap's `zero` fills the tuple recursively
+(`tfill`), which is not unrolled above 32 entries and then allocates at every call: a Hessian of a 3D
+tensor field (81 entries) or of a 3D vector field with 4 or more components.
+"""
+@inline zero_value(::Type{V}) where {S,T,N,L,V<:MultiValue{S,T,N,L}} = V(ntuple(_ -> zero(T), Val(L)))
+
 "Value type of a probe at a quadrature point (Gridap's convention for gradients and Hessians)."
 function probe_valtype(p::ProbeField)
     p.deriv == 0 && return p.T
