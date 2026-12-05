@@ -155,6 +155,48 @@ function _affine_cells!(out::Vector{Bool}, coords::Matrix{VectorValue{D,Float64}
     out
 end
 
+"""
+    geometry_classes(coords, cols; maxclasses = 8) -> (class, reps)
+
+Classes of the cells `cols` (columns of `coords`, ng × ncolumns) with the same shape: two columns are in
+the same class if the offsets of their nodes from the first node agree to the round-off of the coordinates
+(the tolerance of `affine_cells`), i.e. the cells are translates of each other, so their Jacobians, measures
+and curvatures are equal at every point. `class[i]` is the class of column `cols[i]` and `reps[k]` the first
+column of class `k`. Empty vectors if there are more than `maxclasses` classes (the scan stops at the first
+extra class, so an unstructured mesh costs a few cells) or no cells.
+"""
+function geometry_classes(coords::Matrix{VectorValue{D,Float64}}, cols::AbstractVector{<:Integer}; maxclasses::Int=8) where {D}
+    ng = size(coords, 1)
+    class = zeros(Int32, length(cols))
+    reps = Int32[]
+    isempty(cols) && return (Int32[], Int32[])
+    @inbounds for (i, c) in enumerate(cols)
+        k = 0
+        for (j, r) in enumerate(reps)
+            same_shape(coords, c, r, ng) && (k = j; break)
+        end
+        if k == 0
+            length(reps) == maxclasses && return (Int32[], Int32[])
+            push!(reps, Int32(c))
+            k = length(reps)
+        end
+        class[i] = k
+    end
+    (class, reps)
+end
+@inline function same_shape(coords::Matrix{VectorValue{D,Float64}}, c::Integer, r::Integer, ng::Int) where {D}
+    xc, xr = coords[1, c], coords[1, r]
+    h = 0.0
+    @inbounds for n in 2:ng
+        h = max(h, norm(coords[n, r] - xr))
+    end
+    @inbounds for n in 2:ng
+        a, b = coords[n, c], coords[n, r]
+        norm((a - xc) - (b - xr)) <= 1e-13 * h + 8eps() * (norm(a) + norm(b)) || return false
+    end
+    true
+end
+
 "Whether every cell of a geometry table is affine (`affine` table or all `cellaff`): the curvature is zero everywhere."
 all_affine(geo::GeoTable) = geo.affine || all(geo.cellaff)
 
