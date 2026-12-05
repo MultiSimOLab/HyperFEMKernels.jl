@@ -193,10 +193,6 @@ its gradient (`HG`) and/or its Hessian (`HH`). What is not used is not computed.
 struct FieldUse{HV,HG,HH} end
 has_hess(::FieldUse{HV,HG,HH}) where {HV,HG,HH} = HH
 
-"Hessian value type of a nodal field (Gridap's convention: `H[a,b,k] = ∂²u_k/∂x_a∂x_b`)."
-hess_type(::Type{Float64}, ::Val{D}) where {D} = TensorValue{D,D,Float64,D * D}
-hess_type(::Type{VectorValue{NC,Float64}}, ::Val{D}) where {D,NC} = ThirdOrderTensorValue{D,D,NC,Float64,D * D * NC}
-
 """
     field_point_values(t, xl, off, q, iJt, Jt, Φ, use) -> (u, ∇u, ∇∇u)
 
@@ -227,13 +223,13 @@ and the reference tables, in a single pass over the nodes. `Φ` is the curvature
     end
     M = _smat(iJt)
     g = (HG || HH) ? M * transpose(G) : zero(SMatrix{D,NC,Float64,D * NC})   # [J,c]
-    HH || return (_field_values(T, v, g)..., zero(hess_type(T, Val(D))))
+    HH || return (_field_values(T, v, g)..., zero_value(hess_type(T, Val(D))))
     (_field_values(T, v, g)..., physical_hessian(T, Hr, g, M, Φ))
 end
 @inline _field_values(::Type{Float64}, v::SVector{1}, g::SMatrix{D,1}) where {D} =
     (v[1], VectorValue{D,Float64}(Tuple(g)))
-@inline _field_values(::Type{VectorValue{NC,Float64}}, v::SVector{NC}, g::SMatrix{D,NC}) where {D,NC} =
-    (VectorValue{NC,Float64}(Tuple(v)), TensorValue{D,NC,Float64,D * NC}(Tuple(g)))
+@inline _field_values(::Type{T}, v::SVector{NC}, g::SMatrix{D,NC}) where {T<:MultiValue,D,NC} =
+    (T(Tuple(v)), grad_type(T, Val(D))(Tuple(g)))          # vector or tensor field (`grad_type`)
 
 """
 Physical Hessian of a field (Gridap's layout, `[a,b,k]` column-major) from the unique entries of
@@ -526,7 +522,7 @@ end
     (u, VectorValue{D,Float64}(g))
 end
 
-@inline function field_point_values(t::FieldTable{D,VectorValue{NC,Float64},NN,NC}, xl, off::Int, W) where {D,NN,NC}
+@inline function field_point_values(t::FieldTable{D,T,NN,NC}, xl, off::Int, W) where {D,T<:MultiValue,NN,NC}
     u = ntuple(c -> begin
         s = 0.0
         @inbounds @simd for n in 1:NN
@@ -543,7 +539,7 @@ end
         end
         s
     end, Val(D * NC))
-    (VectorValue{NC,Float64}(u), TensorValue{D,NC,Float64,D * NC}(g))
+    (T(u), grad_type(T, Val(D))(g))
 end
 
 "Residual contribution of one field."

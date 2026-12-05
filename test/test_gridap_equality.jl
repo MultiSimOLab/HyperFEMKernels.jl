@@ -113,6 +113,35 @@ begin
         @test all(a -> a.bytes == 0, allocations(op2, x))
     end
 
+    @testset "Tensor-valued unknown and test functions, $(D)D" for D in (2, 3)
+        # TensorValue FE spaces (e.g. a stress field projected onto nodes): value, gradient, Hessian and
+        # nonlinear terms of the unknown and test functions run in the kernels, without the Gridap fallback
+        # (HyperFEMKernels ≤ 0.2.6 read the gradient tables as [J, c] and sent the whole form to Gridap)
+        model = cartesian_model(D, (3, 2, 2); simplex=(D == 3))
+        order = D == 2 ? 2 : 1
+        Ω = Triangulation(model); dΩ = Measure(Ω, 2 * order + 1)
+        Vu = FESpace(model, ReferenceFE(lagrangian, VectorValue{D,Float64}, 1))
+        uh = interpolate(x -> VectorValue(ntuple(i -> 0.1 * x[1] * x[end] + 0.05 * i * x[i]^2, D)), Vu)
+        V = FESpace(Ω, ReferenceFE(lagrangian, TensorValue{D,D,Float64,D * D}, order), conformity=:H1)
+        A = TensorValue{D,D}(ntuple(i -> 0.3 * i, D * D))
+        nofallback(op) = isempty(op.fallback.rtrians) && isempty(op.fallback.jtrians)
+        # tr(u) * (∇v ⊙ ∇u) is not linear in the state: it skips the linear-map shortcut and evaluates the Hessian
+        # slot type of the field (81 entries in 3D), whose zero allocated with Gridap's `zero`
+        res(u, v) = ∫(v ⊙ ∇(uh) + v ⊙ (u ⋅ u) + ∇(v) ⊙ ∇(u) + (∇ ⋅ v) ⋅ (∇ ⋅ u) + 0.1 * (tr(u) * tr(u)) * tr(v) + v ⊙ A +
+                      0.1 * tr(u) * (∇(v) ⊙ ∇(u)))dΩ
+        jac(u, du, v) = ∫(v ⊙ (du ⋅ u + u ⋅ du) + ∇(v) ⊙ ∇(du) + (∇ ⋅ v) ⋅ (∇ ⋅ du) + 0.2 * tr(u) * tr(du) * tr(v) +
+                          0.1 * tr(du) * (∇(v) ⊙ ∇(u)) + 0.1 * tr(u) * (∇(v) ⊙ ∇(du)))dΩ
+        hres(u, v) = ∫(∇∇(v) ⊙ ∇∇(u) + v ⊙ u)dΩ
+        hjac(u, du, v) = ∫(∇∇(v) ⊙ ∇∇(du) + v ⊙ du)dΩ
+        x = rand(num_free_dofs(V))
+        for (r, j) in (D == 2 ? ((res, jac), (hres, hjac)) : ((res, jac),)), jacobian in (:assembled, :matrixfree)
+            op = KernelOperator(r, j, V, V; jacobian)
+            c = check(r, j, V, V, x; op)
+            @test nofallback(op) && c.res < TOL && c.jac < TOL
+            jacobian === :assembled && @test all(a -> a.bytes == 0, allocations(op, x))
+        end
+    end
+
     @testset "Hyperelasticity 3D P1 (tetrahedra)" begin
         model = simplexify(CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (2, 2, 2)))
         Ω = Triangulation(model); dΩ = Measure(Ω, 2)

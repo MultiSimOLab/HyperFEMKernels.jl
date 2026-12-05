@@ -114,18 +114,35 @@ single_function(b::AbstractMatrix{<:Field}) = b[:, 1:1]
 "Number of unique entries of a symmetric `D × D` Hessian (the pairs `(a, b)` with `a ≤ b`)."
 nhess(D::Int) = D * (D + 1) ÷ 2
 
+"""
+    grad_type(T, Val(D)), hess_type(T, Val(D))
+
+Gradient and Hessian value types of a nodal field of value type `T` (scalar, vector or tensor) in `D`
+dimensions, in Gridap's convention: the derivative indices come first, `∇u[J, c…] = ∂u_c…/∂x_J` and
+`∇∇u[a, b, c…] = ∂²u_c…/∂x_a∂x_b`. The components `c…` are stored column-major after them, so a
+tensor field has the same layout as a vector field of `length(T)` components.
+"""
+grad_type(::Type{<:Real}, ::Val{D}) where {D} = VectorValue{D,Float64}
+grad_type(::Type{<:VectorValue{N}}, ::Val{D}) where {D,N} = TensorValue{D,N,Float64,D * N}
+grad_type(::Type{<:TensorValue{N1,N2}}, ::Val{D}) where {D,N1,N2} = ThirdOrderTensorValue{D,N1,N2,Float64,D * N1 * N2}
+hess_type(::Type{<:Real}, ::Val{D}) where {D} = TensorValue{D,D,Float64,D * D}
+hess_type(::Type{<:VectorValue{N}}, ::Val{D}) where {D,N} = ThirdOrderTensorValue{D,D,N,Float64,D * D * N}
+hess_type(::Type{<:TensorValue{N1,N2}}, ::Val{D}) where {D,N1,N2} = HighOrderTensorValue{Tuple{D,D,N1,N2},Float64,4,D * D * N1 * N2}
+
+"""
+    zero_value(V)
+
+Zero of a `MultiValue` type, built with `ntuple(…, Val(L))`. Gridap's `zero` fills the tuple recursively
+(`tfill`), which is not unrolled above 32 entries and then allocates at every call: a Hessian of a 3D
+tensor field (81 entries) or of a 3D vector field with 4 or more components.
+"""
+@inline zero_value(::Type{V}) where {S,T,N,L,V<:MultiValue{S,T,N,L}} = V(ntuple(_ -> zero(T), Val(L)))
+
 "Value type of a probe at a quadrature point (Gridap's convention for gradients and Hessians)."
 function probe_valtype(p::ProbeField)
     p.deriv == 0 && return p.T
-    D = p.D
-    if p.T <: Real
-        p.deriv == 1 && return VectorValue{D,Float64}
-        return TensorValue{D,D,Float64,D * D}
-    end
-    p.T <: VectorValue || error("HyperFEMKernels: gradients of $(p.T) fields are not supported yet")
-    N = length(p.T)
-    p.deriv == 1 && return TensorValue{D,N,Float64,D * N}
-    return ThirdOrderTensorValue{D,D,N,Float64,D * D * N}     # H[a, b, k] = ∂²u_k/∂x_a∂x_b
+    p.T <: Union{Real,VectorValue,TensorValue} || error("HyperFEMKernels: gradients of $(p.T) fields are not supported yet")
+    p.deriv == 1 ? grad_type(p.T, Val(p.D)) : hess_type(p.T, Val(p.D))
 end
 
 """

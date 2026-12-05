@@ -78,7 +78,7 @@ rand_value(::Type{T}) where {T<:MultiValue} = T(ntuple(_ -> rand(), ncomp(T)))
 
 "Types of `FV[f]` (value, gradient and, for nodal fields, Hessian) of a field."
 field_types(::FieldTable{D,Float64}) where {D} = (Float64, VectorValue{D,Float64}, TensorValue{D,D,Float64,D * D})
-field_types(::FieldTable{D,VectorValue{NC,Float64}}) where {D,NC} = (VectorValue{NC,Float64}, TensorValue{D,NC,Float64,D * NC}, ThirdOrderTensorValue{D,D,NC,Float64,D * D * NC})
+field_types(::FieldTable{D,T}) where {D,T<:MultiValue} = (T, grad_type(T, Val(D)), hess_type(T, Val(D)))   # vector or tensor
 field_types(::PiolaTable{D}) where {D} = (VectorValue{D,Float64}, TensorValue{D,D,Float64,D * D})
 
 # Split a slot-dependent expression into additive parts: [(expr, sign), ...].

@@ -28,6 +28,7 @@ hess_index(a::Int, b::Int) = a <= b ? a + (b - 1) * b ÷ 2 : b + (a - 1) * a ÷ 
 "Dimension and number of components of the field of a Hessian leaf from its value type."
 hess_shape(::Type{<:TensorValue{D,D}}) where {D} = (D, 1)
 hess_shape(::Type{<:ThirdOrderTensorValue{D,D,N}}) where {D,N} = (D, N)
+hess_shape(::Type{<:HighOrderTensorValue{Tuple{D,D,N1,N2}}}) where {D,N1,N2} = (D, N1 * N2)   # tensor field
 
 "Number of slots of a test/trial leaf: its components, or the unique Hessian entries per component."
 function nslots(l::Leaf)
@@ -89,13 +90,16 @@ function slot_expr(l::Leaf, v::Symbol, off::Int)
         nh = nhess(D)
         comps = [:($v[$(off + hess_index(a, b) + nh * (k - 1))]) for k in 1:nc for b in 1:D for a in 1:D]   # [a,b,k] column-major
         nc == 1 && return :(TensorValue{$D,$D}(($(comps...),)))
-        return :(ThirdOrderTensorValue{$D,$D,$nc}(($(comps...),)))
+        T <: ThirdOrderTensorValue && return :(ThirdOrderTensorValue{$D,$D,$nc}(($(comps...),)))
+        S = T.parameters[1]                                      # tensor field: Tuple{D,D,n₁,n₂}, [a,b,i,j]
+        return :(HighOrderTensorValue{$S}(($(comps...),)))       # element type left free (dual numbers)
     end
     n = ncomps(T)
     comps = [:($v[$(off + i)]) for i in 1:n]
     T <: Real && return comps[1]
     T <: VectorValue && return :(VectorValue(($(comps...),)))
     T <: TensorValue && return :(TensorValue{$(size(T)[1]),$(size(T)[2])}(($(comps...),)))
+    T <: ThirdOrderTensorValue && return :(ThirdOrderTensorValue{$(size(T)...)}(($(comps...),)))   # gradient of a tensor field
     error("HyperFEMKernels: unsupported leaf type $T")
 end
 
