@@ -39,8 +39,9 @@ function state_inputs!(acc::Vector{Node}, n::Node)
     acc
 end
 
-"Sparse linear map: target slot index (linear in R or T), global input index, component, value."
-const SparseMap = Vector{Tuple{Int32,Int32,Int32,Float64}}
+"Sparse linear map: target slot index (linear in R or T), global input index, component, value (`Float64`, or `ComplexF64` on complex spaces)."
+const SparseMapT{T} = Vector{Tuple{Int32,Int32,Int32,T}}
+const SparseMap = SparseMapT{Float64}
 debug_linear() = get(ENV, "HFK_DEBUG_LINEAR", "0") == "1"    # read at run time (when an operator is built)
 _nolin(why) = (debug_linear() && println("HyperFEMKernels: linear-map shortcut not used: ", why); nothing)
 
@@ -53,17 +54,20 @@ struct LinearTerm
     gidx::Vector{Int}          # global index of each state input
 end
 
-struct LinearForm{F,O,C,ST,AP,VT}
+struct LinearForm{F,O,C,ST,AP,VT,T}
     state::F            # (ops, FV, A) -> tuple of all state inputs of the group
     ops::O
     coefs::C            # one coefficient per term
-    maps::Vector{SparseMap}
-    apply::AP           # (V, S) -> SVector of slot coefficients (generated from the positions of `maps`)
-    vals::VT            # term coefficient × value of each entry of `maps`, in order (NTuple{N,Float64})
+    maps::Vector{SparseMapT{T}}   # T: Float64, or ComplexF64 on complex spaces (`complex.jl`)
+    apply::AP           # (V, S) -> SVector{N,T} of slot coefficients (generated from the positions of `maps`)
+    vals::VT            # term coefficient × value of each entry of `maps`, in order (NTuple{N,T})
     expr::Expr
     terms::Vector{LinearTerm}   # per term, for `LinearForm(terms, pf, tables, aux, old)` (values of the maps with new parameters)
     kind::Symbol                # :res or :jac
 end
+# the value type from the maps (the form of the constructor before `T` was a parameter)
+LinearForm{F,O,C,ST,AP,VT}(state, ops, coefs, maps::Vector{SparseMapT{T}}, apply, vals, expr, terms, kind) where {F,O,C,ST,AP,VT,T} =
+    LinearForm{F,O,C,ST,AP,VT,T}(state, ops, coefs, maps, apply, vals, expr, terms, kind)
 
 comp(x::Real, k) = x
 comp(x::MultiValue, k) = x.data[k]
@@ -75,11 +79,23 @@ unit_value(::Type{<:Real}, k) = 1.0
 unit_value(::Type{T}, k) where {T<:MultiValue} = T(ntuple(i -> i == k ? 1.0 : 0.0, Val(ncomp(T))))
 rand_value(::Type{<:Real}) = rand()
 rand_value(::Type{T}) where {T<:MultiValue} = T(ntuple(_ -> rand(), ncomp(T)))
+# complex inputs (complex spaces): random real and imaginary parts, so a map that is linear over the reals only
+# (`conj`, `real`, `imag` of an input times a slot) fails the linearity check
+comp(x::Complex, k) = x
+ncomp(::Type{<:Complex}) = 1
+unit_value(::Type{T}, k) where {T<:Complex} = one(T)
+rand_value(::Type{T}) where {T<:Complex} = T(rand(), rand())
+rand_value(::Type{T}) where {S,T<:MultiValue{S,<:Complex}} = T(ntuple(_ -> complex(rand(), rand()), ncomp(T)))
 
 "Types of `FV[f]` (value, gradient and, for nodal fields, Hessian) of a field."
 field_types(::FieldTable{D,Float64}) where {D} = (Float64, VectorValue{D,Float64}, TensorValue{D,D,Float64,D * D})
 field_types(::FieldTable{D,T}) where {D,T<:MultiValue} = (T, grad_type(T, Val(D)), hess_type(T, Val(D)))   # vector or tensor
 field_types(::PiolaTable{D}) where {D} = (VectorValue{D,Float64}, TensorValue{D,D,Float64,D * D})
+"Types of the field values of sample states: those of `field_types`, complex on complex spaces."
+sample_types(t, ::Type{Float64}) = field_types(t)
+sample_types(t, ::Type{ComplexF64}) = map(ctype, field_types(t))
+ctype(::Type{T}) where {T<:Real} = Complex{T}
+ctype(::Type{T}) where {T<:MultiValue} = Gridap.TensorValues.change_eltype(T, ComplexF64)
 
 # Split a slot-dependent expression into additive parts: [(expr, sign), ...].
 function split_sum(n::Node, sgn::Float64=1.0)
@@ -130,28 +146,29 @@ function term_parts(t::Term, gidx::Vector{Int}, inputs::Vector{Node}, pf::PointF
 end
 
 """
-    LinearForm(terms, pf, tables, aux, kind) -> LinearForm or nothing
+    LinearForm(terms, pf, tables, aux, kind[, T]) -> LinearForm or nothing
 
 Build the linear-map shortcut for a group, or `nothing` if some term does not qualify.
-`kind` is `:res` (linear in test slots) or `:jac` (bilinear in test and trial slots).
+`kind` is `:res` (linear in test slots) or `:jac` (bilinear in test and trial slots). `T` is the value type of the
+spaces: `Float64`, or `ComplexF64` (complex map values and inputs, linearity checked with complex random inputs).
 """
-function LinearForm(terms0::Vector{Term}, pf::PointForm, tables, aux::Tuple, kind::Symbol)
+function LinearForm(terms0::Vector{Term}, pf::PointForm, tables, aux::Tuple, kind::Symbol, ::Type{T}=Float64) where {T}
     terms, inputs, term_inputs, ex, ops = linear_parts(terms0, pf)
     coefs = Tuple(t.coef for t in terms)
     all(t -> dependent(t.expr), terms) || return _nolin("a term does not depend on test/trial functions")
     state = generated(ex)
     # concrete types of the inputs: evaluate once on sample data (small random state, first cell)
-    FVs = map(t -> map(T -> 0.01 * rand_value(T), field_types(t)), tables)
+    FVs = map(t -> map(X -> 0.01 * rand_value(X), sample_types(t, T)), tables)
     As = map(a -> a[1][1], aux)
     ST = try
         typeof(state(ops, FVs, As))
     catch err
         return _nolin("state function failed on sample data: $(sprint(showerror, err))")
     end
-    all(T -> isconcretetype(T) && (T <: Real || T <: MultiValue), ST.parameters) ||
+    all(X -> isconcretetype(X) && (X <: Real || X <: MultiValue || (T !== Float64 && X <: Complex)), ST.parameters) ||
         return _nolin("state inputs have unsupported types: $ST")
     nsv, nsu = pf.test.nslots, pf.trial.nslots
-    maps = SparseMap[]
+    maps = SparseMapT{T}[]
     lterms = LinearTerm[]
     for (i, t) in enumerate(terms)
         gidx = term_inputs[i]
@@ -160,13 +177,13 @@ function LinearForm(terms0::Vector{Term}, pf::PointForm, tables, aux::Tuple, kin
         types = DataType[ST.parameters[g] for g in gidx]
         # the actual parameters, and random ones: positions and linearity must not depend on the values
         rops = random_params(lops, consts)
-        coeffs(S, o) = slot_coeffs(lin, o, S, nsv, nsu, kind)
+        coeffs(S, o) = slot_coeffs(lin, o, S, nsv, nsu, kind, T)
         m = try
-            term_map(coeffs, rops === nothing ? Any[lops] : Any[lops, rops], types, gidx)
+            term_map(coeffs, rops === nothing ? Any[lops] : Any[lops, rops], types, gidx, T)
         catch err
             (rops === nothing || err isa InterruptException) && rethrow()
             # random parameters not admissible (e.g. outside the domain of a function): actual values only
-            term_map(coeffs, Any[lops], types, gidx)
+            term_map(coeffs, Any[lops], types, gidx, T)
         end
         m isa String && return _nolin("term $i $m")
         push!(maps, m)
@@ -174,7 +191,7 @@ function LinearForm(terms0::Vector{Term}, pf::PointForm, tables, aux::Tuple, kin
     end
     apply = generate_apply(maps, ST, kind === :res ? nsv : nsv * nsu)
     vals = map_values(maps, coefs)
-    LinearForm{typeof(state),typeof(ops),typeof(coefs),ST,typeof(apply),typeof(vals)}(state, ops, coefs, maps, apply, vals, ex, lterms, kind)
+    LinearForm{typeof(state),typeof(ops),typeof(coefs),ST,typeof(apply),typeof(vals),T}(state, ops, coefs, maps, apply, vals, ex, lterms, kind)
 end
 
 """
@@ -187,13 +204,13 @@ are re-evaluated on unit inputs with the new parameters (no dual-number pass on 
 positions and the linearity were established with random parameters, so they hold for any values of
 the same types).
 """
-function LinearForm(terms0::Vector{Term}, pf::PointForm, tables, aux::Tuple, old::LinearForm{F,O,C,ST}) where {F,O,C,ST}
+function LinearForm(terms0::Vector{Term}, pf::PointForm, tables, aux::Tuple, old::LinearForm{F,O,C,ST,AP,VT,T}) where {F,O,C,ST,AP,VT,T}
     terms, inputs, term_inputs, ex, ops = linear_parts(terms0, pf)
     ex == old.expr && typeof(ops) == typeof(old.ops) && length(terms) == length(old.terms) ||
         error("HyperFEMKernels: the weak form changed its structure (rebinding the linear maps of another structure)")
     coefs = Tuple(t.coef for t in terms)
     nsv, nsu = pf.test.nslots, pf.trial.nslots
-    maps = SparseMap[]
+    maps = SparseMapT{T}[]
     lterms = LinearTerm[]
     for (i, t) in enumerate(terms)
         ot = old.terms[i]
@@ -201,20 +218,20 @@ function LinearForm(terms0::Vector{Term}, pf::PointForm, tables, aux::Tuple, old
         _, lops, consts = term_parts(t, gidx, inputs, pf)
         typeof(lops) == typeof(ot.lops) && consts == ot.consts && gidx == ot.gidx ||
             error("HyperFEMKernels: the weak form changed its structure (rebinding the linear maps of another structure)")
-        coeffs(S) = slot_coeffs(ot.lin, lops, S, nsv, nsu, old.kind)
+        coeffs(S) = slot_coeffs(ot.lin, lops, S, nsv, nsu, old.kind, T)
         push!(maps, map_with_values(old.maps[i], coeffs, ot.types, gidx))
         push!(lterms, LinearTerm(ot.lin, lops, consts, ot.types, gidx))
     end
     vals = map_values(maps, coefs)
-    LinearForm{F,O,C,ST,typeof(old.apply),typeof(vals)}(old.state, ops, coefs, maps, old.apply, vals, ex, lterms, old.kind)
+    LinearForm{F,O,C,ST,AP,typeof(vals),T}(old.state, ops, coefs, maps, old.apply, vals, ex, lterms, old.kind)
 end
 
 "The map `m` (positions kept) with its values re-evaluated: constant entries from zero inputs, the others from unit inputs."
-function map_with_values(m::SparseMap, coeffs, types, gidx)
-    out = SparseMap()
-    zS = Tuple(zero(T) for T in types)
+function map_with_values(m::SparseMapT{T}, coeffs, types, gidx) where {T}
+    out = SparseMapT{T}()
+    zS = Tuple(zero(X) for X in types)
     cz = coeffs(zS)
-    cache = Dict{Tuple{Int32,Int32},Vector{Float64}}()
+    cache = Dict{Tuple{Int32,Int32},Vector{T}}()
     for (idx, g, k, _) in m
         if g == 0
             push!(out, (idx, g, k, cz[idx]))
@@ -231,24 +248,24 @@ function map_with_values(m::SparseMap, coeffs, types, gidx)
 end
 
 """
-    term_map(coeffs, opsets, types, gidx) -> SparseMap or String (reason it is not linear)
+    term_map(coeffs, opsets, types, gidx[, T]) -> SparseMapT{T} or String (reason it is not linear)
 
 Linear map of one term: entries at the positions that are nonzero for any of the parameter sets
 `opsets` (actual parameters first), with the values of the actual parameters; linearity in the
 state inputs is checked on random inputs with every parameter set.
 """
-function term_map(coeffs, opsets, types, gidx)
-    m = SparseMap()
-    zS = Tuple(zero(T) for T in types)
+function term_map(coeffs, opsets, types, gidx, ::Type{T}=Float64) where {T}
+    m = SparseMapT{T}()
+    zS = Tuple(zero(X) for X in types)
     cz = [coeffs(zS, o) for o in opsets]
     if isempty(gidx)
         for idx in eachindex(cz[1])
-            any(c -> c[idx] != 0.0, cz) && push!(m, (Int32(idx), Int32(0), Int32(0), cz[1][idx]))
+            any(c -> c[idx] != 0, cz) && push!(m, (Int32(idx), Int32(0), Int32(0), cz[1][idx]))
         end
         return m
     end
-    any(c -> any(!=(0.0), c), cz) && return "has a slot coefficient that does not vanish for zero state inputs"
-    cols = Vector{Vector{Float64}}[Vector{Float64}[] for _ in opsets]   # coefficients for each unit input
+    any(c -> any(!=(0), c), cz) && return "has a slot coefficient that does not vanish for zero state inputs"
+    cols = Vector{Vector{T}}[Vector{T}[] for _ in opsets]   # coefficients for each unit input
     units = Tuple{Int32,Int32}[]
     for (j, g) in enumerate(gidx), k in 1:ncomp(types[j])
         S = Tuple(jj == j ? unit_value(types[j], k) : zero(types[jj]) for jj in eachindex(types))
@@ -256,11 +273,11 @@ function term_map(coeffs, opsets, types, gidx)
         foreach((q, c) -> push!(cols[q], c), eachindex(opsets), cu)
         push!(units, (Int32(g), Int32(k)))
         for idx in eachindex(cu[1])
-            any(c -> c[idx] != 0.0, cu) && push!(m, (Int32(idx), Int32(g), Int32(k), cu[1][idx]))
+            any(c -> c[idx] != 0, cu) && push!(m, (Int32(idx), Int32(g), Int32(k), cu[1][idx]))
         end
     end
-    # joint linearity check on random inputs
-    Sr = Tuple(rand_value(T) for T in types)
+    # joint linearity check on random inputs (complex ones for complex inputs)
+    Sr = Tuple(rand_value(X) for X in types)
     sr = [comp(Sr[findfirst(==(g), gidx)], k) for (g, k) in units]
     for (q, o) in enumerate(opsets)
         direct = coeffs(Sr, o)
@@ -272,7 +289,7 @@ function term_map(coeffs, opsets, types, gidx)
 end
 
 "Term coefficient × value of the entries of the maps, in the order used by `generate_apply`."
-map_values(maps::Vector{SparseMap}, coefs) = Tuple(coefs[i] * v for (i, m) in enumerate(maps) for (_, _, _, v) in m)
+map_values(maps::Vector{<:SparseMapT}, coefs) = Tuple(coefs[i] * v for (i, m) in enumerate(maps) for (_, _, _, v) in m)
 
 "Copy of `ops` with the parameters at `consts` replaced by random values of the same type (nothing if none)."
 function random_params(ops::Tuple, consts::Vector{Int})
@@ -280,6 +297,7 @@ function random_params(ops::Tuple, consts::Vector{Int})
     Tuple(i in consts ? random_param(o) : o for (i, o) in enumerate(ops))
 end
 random_param(x::AbstractFloat) = typeof(x)(0.5 + rand())
+random_param(x::Complex{<:AbstractFloat}) = typeof(x)(0.5 + rand(), 0.5 + rand())
 random_param(x::MultiValue) = eltype(x) <: AbstractFloat ? typeof(x)(Tuple(0.5 + rand() for _ in 1:ncomp(typeof(x)))) : x
 random_param(x) = x            # integers (e.g. exponents), booleans: structural, kept
 
@@ -288,7 +306,7 @@ Generated function (V, S) -> SVector{N}: static application of the sparse maps, 
 entries (times the term coefficients) read from `V` (see `map_values`), so the code depends only on the
 positions.
 """
-function generate_apply(maps::Vector{SparseMap}, ST, N::Int)
+function generate_apply(maps::Vector{SparseMapT{T}}, ST, N::Int) where {T}
     sums = [Any[] for _ in 1:N]
     n = 0
     for (i, m) in enumerate(maps), (idx, g, k, _) in m
@@ -296,12 +314,13 @@ function generate_apply(maps::Vector{SparseMap}, ST, N::Int)
         if g == 0
             push!(sums[idx], :(V[$n]))
         else
-            sg = ST.parameters[Int(g)] <: Real ? :(S[$(Int(g))]) : :(S[$(Int(g))].data[$(Int(k))])
+            # `Union{Real,Complex}`: a `MultiValue` is a `Number` in Gridap
+            sg = ST.parameters[Int(g)] <: Union{Real,Complex} ? :(S[$(Int(g))]) : :(S[$(Int(g))].data[$(Int(k))])
             push!(sums[idx], :(V[$n] * $sg))
         end
     end
     comps = [isempty(sm) ? 0.0 : Expr(:call, :+, sm...) for sm in sums]
-    ex = :((V, S) -> SVector{$N,Float64}(($(comps...),)))
+    ex = :((V, S) -> SVector{$N,$(T === Float64 ? :Float64 : :ComplexF64)}(($(comps...),)))
     generated(ex)
 end
 
@@ -312,7 +331,9 @@ The slot counts and the kind go to a method specialised on them (function barrie
 static vectors and the dual numbers had no inferable type and every evaluation dispatched dynamically,
 which made the re-evaluation of the maps in `update` dominate small problems. Same operations, same values.
 """
-slot_coeffs(lin, lops, S, nsv, nsu, kind) = _slot_coeffs(lin, lops, S, Val(nsv), Val(nsu), Val(kind))
+slot_coeffs(lin, lops, S, nsv, nsu, kind, ::Type{Float64}=Float64) = _slot_coeffs(lin, lops, S, Val(nsv), Val(nsu), Val(kind))
+# complex spaces: one evaluation with the real dual slots of `complex.jl` (ForwardDiff.gradient needs a real output)
+slot_coeffs(lin, lops, S, nsv, nsu, kind, ::Type{ComplexF64}) = _cslot_coeffs(lin, lops, S, Val(nsv), Val(nsu), Val(kind))
 function _slot_coeffs(lin, lops, S, ::Val{NV}, ::Val{NU}, ::Val{K}) where {NV,NU,K}
     zsv = zeros(SVector{NV,Float64})
     if K === :res

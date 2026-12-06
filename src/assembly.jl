@@ -153,13 +153,12 @@ function Group(terms::Vector{Term}, trian::Triangulation, Uspaces, locs, D::Int,
     AUX = Tuple{(Matrix{eltype(eltype(a))} for a in aux)...}
     NF = length(tables)
     Tv = space_value_type(Uspaces)
-    lm = linear_maps && Tv === Float64   # linear maps and factorised Jacobians: real spaces only (complex: phase C3)
-    lin = lm ? LinearForm(terms, pf, tables, aux, pf.trial.nslots == 0 ? :res : :jac) : nothing
-    if lin === nothing && lm && pf.trial.nslots > 0 && FACTORISE[]     # Jacobian not linear in its inputs
-        lin = FactorForm(terms, pf, tables, aux)
+    lin = linear_maps ? linear_form(terms, pf, tables, aux, pf.trial.nslots == 0 ? :res : :jac, Tv) : nothing
+    if lin === nothing && linear_maps && pf.trial.nslots > 0 && FACTORISE[]     # Jacobian not linear in its inputs
+        lin = FactorForm(terms, pf, tables, aux, Tv)
     end
     ndl = locs[end] + ndofs(tables[end])
-    work = group_work(tables, smv, smu, geo.np, ndl, Tv)
+    work = group_work(tables, smv, smu, geo.np, ndl, Tv, rb)
     ucells, class, reps = uniform_classes(pf, terms, geo, colors)
     Ke = zeros(isempty(reps) ? 0 : ndl^2, (Tv === Float64 ? 1 : 2) * length(reps))   # complex: real parts, then imaginary parts
     Group{pf.test.nslots,pf.trial.nslots,typeof(pf),typeof(tables),AUX,typeof(smv),typeof(smu),D,NF,typeof(lin),typeof(geo.Jf),typeof(use),typeof(rb),typeof(work)}(
@@ -387,8 +386,7 @@ Newton iterate).
 Complex-valued spaces (real shape functions, `vector_type = Vector{ComplexF64}`) are assembled with the same element
 kernels on the real and imaginary parts (`complex.jl`; Gridap's bilinear convention, nothing conjugated):
 `zero_initial_guess`, `allocate_residual` and `allocate_jacobian` return complex arrays (`sparsity_pattern(op)` stays
-real). Not yet for them: linear maps and factorised Jacobians, `jacobian = :matrixfree`, H(div) fields; skeleton
-integrals go to the Gridap fallback.
+real). Not yet for them: `jacobian = :matrixfree`, H(div) fields; skeleton integrals go to the Gridap fallback.
 
 `jacobian = :assembled` (default): `allocate_jacobian` returns the sparse matrix and `jacobian!`
 assembles it. `jacobian = :matrixfree`: `allocate_jacobian` returns a [`MatrixFreeJacobian`](@ref)

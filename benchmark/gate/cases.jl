@@ -257,8 +257,21 @@ function group_aorta_p1p1()
     add!("aorta_p1p1/lu", :call, nothing, () -> lu(k.A))
 end
 
+# --- complex-valued spaces: Helmholtz 3D Q2 with a complex wavenumber that depends on x, unstructured copy of 12³ ----
+function group_complex()
+    model = Gridap.Geometry.UnstructuredDiscreteModel(CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (12, 12, 12)))
+    Ω = Triangulation(model); dΩ = Measure(Ω, 6)
+    V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags="boundary", vector_type=Vector{ComplexF64})
+    U = TrialFESpace(V, 0.0)
+    k2 = CellField(x -> (400.0 - 8.0im) * (1 + 0.3 * x[1]), Ω)
+    res(p, q) = ∫(∇(q) ⋅ ∇(p) - k2 * (q * p) - q)dΩ
+    jac(p, dp, q) = ∫(∇(q) ⋅ ∇(dp) - k2 * (q * dp))dΩ
+    rng = MersenneTwister(1)
+    assembly_cases!("helmholtz_c", res, jac, U, V, complex.(randn(rng, num_free_dofs(U)), randn(rng, num_free_dofs(U))))
+end
+
 include(joinpath(@__DIR__, "groups.jl"))
 const GROUPS = [("sims", group_sims), ("em", group_em), ("visco", group_visco), ("forms", group_forms),
                 ("pattern", group_pattern), ("aorta_p1p1", group_aorta_p1p1), ("aorta_p2p1", group_aorta_p2p1),
-                ("hmre_vacuum_2d", group_hmre2d)]
+                ("hmre_vacuum_2d", group_hmre2d), ("complex", group_complex)]
 @assert [g for (g, _) in GROUPS] == GROUP_NAMES

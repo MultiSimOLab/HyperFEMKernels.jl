@@ -101,17 +101,25 @@ end
 @inline dpart(x::ForwardDiff.Dual, k) = ForwardDiff.partials(x, k)
 @inline dpart(x::Real, k) = zero(x)
 @inline dpart(x::MultiValue, k) = Gridap.TensorValues.change_eltype(typeof(x), Float64)(map(d -> Float64(dpart(d, k)), x.data))
+# complex spaces: the factors are complex values of real dual numbers
+@inline dpart(x::Complex{<:ForwardDiff.Dual}, k) = complex(ForwardDiff.partials(real(x), k), ForwardDiff.partials(imag(x), k))
+@inline dpart(x::Complex{<:AbstractFloat}, k) = zero(x)
+@inline dpart(x::MultiValue{S,<:Complex}, k) where {S} =
+    Gridap.TensorValues.change_eltype(typeof(x), ComplexF64)(map(d -> ComplexF64(dpart(d, k)), x.data))
 "The `M` partials of a factor (its derivatives with respect to its seeded slots)."
 @inline factor_partials(x, ::Val{M}) where {M} = ntuple(k -> dpart(x, k), Val(M))
 
-"Generated point tangent of a factorised group, with its data."
-struct FactorForm{F,O,C}
+"Generated point tangent of a factorised group, with its data (`T`: value type of the tangent, as in `LinearForm`)."
+struct FactorForm{F,O,C,T}
     fun::F             # (ops, C, FV, A) -> SMatrix{nsv,nsu}
     ops::O
     coefs::C           # term coefficient × sign of each part
     expr::Expr
     consts::Vector{Int}
 end
+FactorForm(fun, ops, coefs, ex::Expr, consts::Vector{Int}, ::Type{T}=Float64) where {T} =
+    FactorForm{typeof(fun),typeof(ops),typeof(coefs),T}(fun, ops, coefs, ex, consts)
+value_type(::FactorForm{F,O,C,T}) where {F,O,C,T} = T
 
 "Position of the operation `f` in `st.ops` (added if new), as `emit!(::Op)` does."
 function op_index!(st::CodegenState, f)
@@ -127,8 +135,8 @@ function factor_slots(n::Node, role::Symbol, layout::SlotLayout)
     sort!(unique!(reduce(vcat, [collect(layout.offsets[findfirst(==(l), layout.leaves)] .+ (1:nslots(l))) for l in ls])))
 end
 
-"Generated expression, operations and coefficients of the point tangent of the parts of `terms`, or a String."
-function factor_code(terms::Vector{Term}, pf::PointForm)
+"Generated expression, operations and coefficients of the point tangent of the parts of `terms` (element type `T`), or a String."
+function factor_code(terms::Vector{Term}, pf::PointForm, ::Type{T}=Float64) where {T}
     parts = FactorPart[]
     pcoefs = Float64[]
     for t in terms, (e, sg) in split_sum(t.expr)
@@ -191,26 +199,26 @@ function factor_code(terms::Vector{Term}, pf::PointForm)
     ex = :((ops, C, FV, A) -> begin
         $(pre...)
         $(st.body...)
-        return SMatrix{$nsv,$nsu,Float64,$(nsv * nsu)}(($(tex...),))
+        return SMatrix{$nsv,$nsu,$(T === Float64 ? :Float64 : :ComplexF64),$(nsv * nsu)}(($(tex...),))
     end)
     (ex, Tuple(st.ops), Tuple(pcoefs), st.consts, st)
 end
 
 "Copies of the auxiliary values of a point with random values of the same types (random signs if `signs`)."
-rand_aux(As, signs::Bool) = map(x -> x isa Union{AbstractFloat,MultiValue} ? (signs && rand(Bool) ? -1 : 1) * rand_value(typeof(x)) : x, As)
+rand_aux(As, signs::Bool) = map(x -> x isa Union{AbstractFloat,Complex,MultiValue} ? (signs && rand(Bool) ? -1 : 1) * rand_value(typeof(x)) : x, As)
 
 """
-    FactorForm(terms, pf, tables, aux) -> FactorForm or nothing
+    FactorForm(terms, pf, tables, aux[, T]) -> FactorForm or nothing
 
 The factorised point tangent of a Jacobian group, or `nothing` when some part is not a product of a test factor
 and a trial factor (see the top of this file) or when it does not reproduce the integrand on sample points
-(`check_factorisation`).
+(`check_factorisation`). `T`: value type of the spaces (`ComplexF64`: complex tangent, complex sample states).
 """
-function FactorForm(terms::Vector{Term}, pf::PointForm, tables, aux::Tuple)
-    code = factor_code(terms, pf)
+function FactorForm(terms::Vector{Term}, pf::PointForm, tables, aux::Tuple, ::Type{T}=Float64) where {T}
+    code = factor_code(terms, pf, T)
     code isa String && return _nofac(code)
     ex, ops, coefs, consts, st = code
-    ff = FactorForm(generated(ex), ops, coefs, ex, consts)
+    ff = FactorForm(generated(ex), ops, coefs, ex, consts, T)
     ok = try
         with_check_rng(() -> check_factorisation(ff, st, terms, pf, tables, aux))
     catch err
@@ -263,13 +271,13 @@ function check_factorisation(ff::FactorForm, st::CodegenState, terms::Vector{Ter
     paramsets = Any[(pf.ops, pf.coefs, ff.ops, ff.coefs, false)]
     # random term coefficients (a term with coefficient 0 now is checked too), mapped to the parts as in factor_code
     rc = Tuple((rand(Bool) ? -1 : 1) * (0.5 + rand()) for _ in terms)
-    code_r = factor_code([Term(c, t.expr, t.weights, t.jacobians) for (c, t) in zip(rc, terms)], pf)
+    code_r = factor_code([Term(c, t.expr, t.weights, t.jacobians) for (c, t) in zip(rc, terms)], pf, value_type(ff))
     code_r isa String && return "random coefficients: $code_r"
     randops = !isempty(st0.consts) && length(st0.ops) == length(pf.ops)
     push!(paramsets, (randops ? rops(pf.ops, st0) : pf.ops, rc, randops ? rops(ff.ops, st) : ff.ops, code_r[3], true))
     As0 = map(a -> a[1][1], aux)
     for sample in 1:4
-        FV = map(t -> map(T -> 0.01 * rand_value(T), field_types(t)), tables)
+        FV = map(t -> map(X -> 0.01 * rand_value(X), sample_types(t, value_type(ff))), tables)
         As = sample <= 2 ? As0 : rand_aux(As0, sample == 4)
         skippable = sample > 2                                           # random auxiliary values
         for (po, pc, fo, fc, random) in paramsets
@@ -304,12 +312,12 @@ The factorised tangent of `terms` reusing the compiled function of `old` (same s
 parameters and coefficients re-read from the new tree; no new code and no check.
 """
 function FactorForm(terms::Vector{Term}, pf::PointForm, old::FactorForm)
-    code = factor_code(terms, pf)
+    code = factor_code(terms, pf, value_type(old))
     code isa String && error("HyperFEMKernels: the weak form changed its structure (rebinding a factorised tangent)")
     ex, ops, coefs, consts, _ = code
     ex == old.expr && typeof(ops) == typeof(old.ops) && consts == old.consts && length(coefs) == length(old.coefs) ||
         error("HyperFEMKernels: the weak form changed its structure (rebinding a factorised tangent of another structure)")
-    FactorForm(old.fun, ops, coefs, ex, consts)
+    FactorForm(old.fun, ops, coefs, ex, consts, value_type(old))
 end
 
 # --- the tangent at a point, whatever the path -----------------------------------------------------------------
