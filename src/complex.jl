@@ -8,7 +8,9 @@
 # linear over ℝ in each slot, whatever it does with the unknown). This is Gridap's bilinear convention:
 # nothing is conjugated, and `conj` on a test or trial function has no effect (the shape functions are real).
 # The real path is not touched: complex groups have their own buffers (`SplitWork`), and the methods below
-# are selected by that type.
+# are selected by that type. The linear-map shortcut and the factorised Jacobian (`linearmaps.jl`,
+# `factorforms.jl`) are built with complex values (`LinearForm{…,ComplexF64}`, `FactorForm{…,ComplexF64}`) and
+# applied here (`cplx_gradient`, `cplx_tangent`); their real methods (`apply_maps`, `point_tangent`) are not used.
 
 "Value type of the free values of a space or of the fields of a multi-field space: `Float64` or `ComplexF64`."
 function space_value_type(spaces)
@@ -119,6 +121,44 @@ end
      SMatrix{NV,NU,Float64,NV * NU}(ntuple(m -> part(yi, m), Val(NV * NU))))
 end
 
+"""
+Slot coefficients of a linear part on complex spaces (`slot_coeffs` with `ComplexF64`): one evaluation with the real
+dual slots, the partials of the real and imaginary parts; vector (`:res`) or vec of the matrix (`:jac`).
+"""
+function _cslot_coeffs(lin, lops, S, ::Val{NV}, ::Val{NU}, ::Val{K}) where {NV,NU,K}
+    if K === :res
+        y = lin(lops, S, slot_seeds(Val(NV), CplxTestTag), EMPTY_SLOTS)
+        yr, yi = _re(y), _im(y)
+        return ComplexF64[complex(ForwardDiff.partials(yr, i), ForwardDiff.partials(yi, i)) for i in 1:NV]
+    end
+    y = lin(lops, S, nested_slot_seeds(Val(NV), Val(NU)), slot_seeds(Val(NU), CplxTrialTag))
+    yr, yi = _re(y), _im(y)
+    p(z, i, j) = ForwardDiff.partials(ForwardDiff.partials(z, i), j)
+    ComplexF64[complex(p(yr, i, j), p(yi, i, j)) for j in 1:NU for i in 1:NV]
+end
+
+"Linear-map shortcut of a group (`LinearForm`): as on real spaces, or with complex values (reproducible check)."
+linear_form(terms, pf, tables, aux, kind, ::Type{Float64}) = LinearForm(terms, pf, tables, aux, kind)
+linear_form(terms, pf, tables, aux, kind, ::Type{ComplexF64}) =
+    with_check_rng(() -> LinearForm(terms, pf, tables, aux, kind, ComplexF64))
+
+"Residual coefficients at a point on complex spaces by parts, whatever the path (dual slots or linear maps)."
+@inline cplx_gradient(::Nothing, pf, FV, Aq, v::Val{N}) where {N} = slot_gradient(pf, FV, Aq, v)
+@inline function cplx_gradient(lf::LinearForm, pf, FV, Aq, ::Val{N}) where {N}
+    R = lf.apply(lf.vals, lf.state(lf.ops, FV, Aq))::SVector{N,ComplexF64}
+    (map(real, R), map(imag, R))
+end
+"Tangent at a point on complex spaces by parts, whatever the path (nested dual slots, linear maps or factorised)."
+@inline cplx_tangent(::Nothing, pf, FV, Aq, v::Val{NV}, u::Val{NU}) where {NV,NU} = slot_tangent(pf, FV, Aq, v, u)
+@inline function cplx_tangent(lf::LinearForm, pf, FV, Aq, ::Val{NV}, ::Val{NU}) where {NV,NU}
+    T = SMatrix{NV,NU,ComplexF64,NV * NU}(lf.apply(lf.vals, lf.state(lf.ops, FV, Aq))::SVector{NV * NU,ComplexF64})
+    (map(real, T), map(imag, T))
+end
+@inline function cplx_tangent(ff::FactorForm, pf, FV, Aq, ::Val{NV}, ::Val{NU}) where {NV,NU}
+    T = ff.fun(ff.ops, ff.coefs, FV, Aq)::SMatrix{NV,NU,ComplexF64,NV * NU}
+    (map(real, T), map(imag, T))
+end
+
 @inline cplx(a::Real, b::Real) = complex(a, b)
 @inline cplx(a::V, b::V) where {V<:MultiValue} = Gridap.TensorValues.change_eltype(V, ComplexF64)(map(complex, a.data, b.data))
 @inline cplx(::Nothing, ::Nothing) = nothing
@@ -130,11 +170,13 @@ end
 
 """
 Element buffers of a group on complex spaces (one set per task): local values and their parts, element vectors and
-matrices by part, and for the Jacobian by matrix products (node-contiguous fields) the weights, the test weights `Bb`
+matrices by part; for the Jacobian by matrix products (node-contiguous fields) the weights, the test weights `Bb`
 and the trial blocks `G2` with real and imaginary parts interleaved by rows, and the element matrix `K2` (transposed:
-rows `2j-1`, `2j` are the real and imaginary parts of trial dof `j`, the memory of a complex `ndl × ndl` matrix).
+rows `2j-1`, `2j` are the real and imaginary parts of trial dof `j`, the memory of a complex `ndl × ndl` matrix);
+for the residual by matrix products the coefficients `C2 = [Cr | Ci]` per field (np·LR × 2nc, with the views `Cr`,
+`Ci` that the real `residual_coefs!` writes) and the transposed reference weights `Bt` (np·LR × nn, read only).
 """
-struct SplitWork{W,WB,BB,GB}
+struct SplitWork{W,WB,BB,GB,CB,CR,BT}
     xl::Vector{ComplexF64}
     xr::Vector{Float64}
     xi::Vector{Float64}
@@ -150,23 +192,34 @@ struct SplitWork{W,WB,BB,GB}
     G2::GB
     K2::Matrix{Float64}
     qb::Int
+    C2::CB
+    Cr::CR
+    Ci::CR
+    Bt::BT
 end
-function SplitWork(tables, smv, smu, np::Int, ndl::Int, products::Bool)
-    products &= all(t -> t isa AbstractFieldTable{<:Any,<:Any,<:Any,<:Any,true}, tables)
-    Wb, Bb, G2 = if products
+function SplitWork(tables, smv, smu, np::Int, ndl::Int, kind::Symbol, rb)
+    contig = all(t -> t isa AbstractFieldTable{<:Any,<:Any,<:Any,<:Any,true}, tables)
+    jp, rp = contig && kind === :jac, contig && kind === :res
+    Wb, Bb, G2 = if jp
         W, B, G = mm_buffers(tables, smv, smu, np)
         (W, B, map(Gf -> map(Gk -> zeros(2size(Gk, 1), size(Gk, 2), size(Gk, 3), size(Gk, 4)), Gf), G))
     else
         (nothing, nothing, nothing)
     end
+    C2, Cr, Ci, Bt = if rp
+        C = map((t, sm) -> zeros(np * lvref(t, sm), 2t.nc), tables, smv)
+        (C, map((c, t) -> view(c, :, 1:t.nc), C, tables), map((c, t) -> view(c, :, t.nc+1:2t.nc), C, tables), map(permutedims, rb))
+    else
+        (nothing, nothing, nothing, nothing)
+    end
     SplitWork(zeros(ComplexF64, ndl), zeros(ndl), zeros(ndl), zeros(ndl), zeros(ndl), zeros(ComplexF64, ndl),
               zeros(ndl, ndl), zeros(ndl, ndl), zeros(ComplexF64, ndl, ndl), map(t -> zeros(t.nn, wcols(t)), tables),
-              Wb, Bb, G2, zeros(products ? 2ndl : 0, products ? ndl : 0), point_block(np))
+              Wb, Bb, G2, zeros(jp ? 2ndl : 0, jp ? ndl : 0), point_block(np), C2, Cr, Ci, Bt)
 end
 
-group_work(tables, smv, smu, np::Int, ndl::Int, ::Type{Float64}) = group_work(tables, smv, smu, np, ndl)
-group_work(tables, smv, smu, np::Int, ndl::Int, ::Type{ComplexF64}) =
-    GroupWork(SplitWork(tables, smv, smu, np, ndl, false), SplitWork(tables, smv, smu, np, ndl, true))
+group_work(tables, smv, smu, np::Int, ndl::Int, ::Type{Float64}, rb) = group_work(tables, smv, smu, np, ndl)
+group_work(tables, smv, smu, np::Int, ndl::Int, ::Type{ComplexF64}, rb) =
+    GroupWork(SplitWork(tables, smv, smu, np, ndl, :res, rb), SplitWork(tables, smv, smu, np, ndl, :jac, rb))
 
 "Local values of `cell` (complex) and their real and imaginary parts."
 @inline function gather_split!(buf::SplitWork, op::KernelOperator, x, dvals, cell::Integer)
@@ -191,7 +244,7 @@ function element_residual_split!(rer, rei, g::Group{NSV,NSU}, xr, xi, auxd, cell
         Φ = point_curvature(g.geo, cg, q, cell, hu)
         FV = cplx_values(field_values(tables, locs, g.use, xr, q, iJt, Jt, Φ), field_values(tables, locs, g.use, xi, q, iJt, Jt, Φ))
         Aq = map(a -> @inbounds(a[q, cell]), auxd)
-        Rr, Ri = slot_gradient(pf, FV, Aq, Val(NSV))
+        Rr, Ri = cplx_gradient(g.lin, pf, FV, Aq, Val(NSV))
         map((t, l, sm) -> contract_residual!(rer, t, l, sm, Rr, q, iJt, Jt, Φ, dV), tables, locs, g.smv)
         map((t, l, sm) -> contract_residual!(rei, t, l, sm, Ri, q, iJt, Jt, Φ, dV), tables, locs, g.smv)
     end
@@ -211,13 +264,77 @@ function element_jacobian_split!(Kr, Ki, g::Group{NSV,NSU}, xr, xi, auxd, cell::
         map((t, W, sv, su) -> point_weights!(W, t, q, iJt, Jt, Φ, hess_weights(sv, su)), tables, dNb, g.smv, g.smu)
         FV = cplx_values(field_values(tables, locs, g.use, xr, q, iJt, Jt, Φ), field_values(tables, locs, g.use, xi, q, iJt, Jt, Φ))
         Aq = map(a -> @inbounds(a[q, cell]), auxd)
-        Tr, Ti = slot_tangent(pf, FV, Aq, Val(NSV), Val(NSU))
+        Tr, Ti = cplx_tangent(g.lin, pf, FV, Aq, Val(NSV), Val(NSU))
         map((tf, lf, smf, bf) -> map((tg, lg, smg, bg) -> contract_jacobian!(Kr, tf, lf, smf, bf, tg, lg, smg, bg, Tr, dV),
                                      tables, locs, g.smu, dNb), tables, locs, g.smv, dNb)
         map((tf, lf, smf, bf) -> map((tg, lg, smg, bg) -> contract_jacobian!(Ki, tf, lf, smf, bf, tg, lg, smg, bg, Ti, dV),
                                      tables, locs, g.smu, dNb), tables, locs, g.smv, dNb)
     end
     nothing
+end
+
+"""
+Residual of one field by products on complex spaces: for each node, the sums over the points of the transposed
+reference weights times the real and the imaginary coefficients, accumulated together (unit stride over the
+points), added to the complex element vector.
+"""
+@inline function residual_products_ilt!(rec, t::AbstractFieldTable{D,T,NN,NC,true}, loc::Int, sp::SlotSpec{NC,LV}, Bt, C2,
+                                        np::Int) where {D,T,NN,NC,LV}
+    LV == 0 && return rec
+    R = np * lvref(t, sp)
+    @inbounds for c in 1:NC
+        o = loc + t.ldof[1, c] - 1
+        for n in 1:NN
+            ar = 0.0
+            ai = 0.0
+            @simd for r in 1:R
+                b = Bt[r, n]
+                ar = muladd(b, C2[r, c], ar)
+                ai = muladd(b, C2[r, NC+c], ai)
+            end
+            rec[o+n] += complex(ar, ai)
+        end
+    end
+    rec
+end
+"`residual_products_ilt!` of every field; generated (no closures over the tuples, which would allocate)."
+@inline @generated function residual_products_ilt_all!(rec, tables::NTuple{NF,Any}, locs, smv, Bt, C2, np) where {NF}
+    calls = [:(residual_products_ilt!(rec, tables[$f], locs[$f], smv[$f], Bt[$f], C2[$f], np)) for f in 1:NF]
+    quote
+        $(calls...)
+        rec
+    end
+end
+"""
+Element residual of `cell` on complex spaces by matrix products (node-contiguous fields): the point loop stores the
+real and imaginary coefficients with the real `residual_coefs!`, then `residual_products_ilt!` per field.
+"""
+function element_residual_ilt!(rec, g::Group{NSV,NSU}, xr, xi, auxd, cell::Integer, Cr, Ci, C2, Bt) where {NSV,NSU}
+    fill!(rec, 0.0)
+    tables, locs, pf = g.tables, g.locs, g.pf
+    np = g.geo.np
+    hu = hess_use(g)
+    cg = cell_geometry(g.geo, cell)
+    for q in 1:np
+        dV, iJt, Jt = point_geometry(g.geo, cg, q, cell)
+        Φ = point_curvature(g.geo, cg, q, cell, hu)
+        FV = cplx_values(field_values(tables, locs, g.use, xr, q, iJt, Jt, Φ), field_values(tables, locs, g.use, xi, q, iJt, Jt, Φ))
+        Aq = map(a -> @inbounds(a[q, cell]), auxd)
+        Rr, Ri = cplx_gradient(g.lin, pf, FV, Aq, Val(NSV))
+        map((t, sm, C) -> residual_coefs!(C, t, sm, Rr, q, iJt, Jt, Φ, dV), tables, g.smv, Cr)
+        map((t, sm, C) -> residual_coefs!(C, t, sm, Ri, q, iJt, Jt, Φ, dV), tables, g.smv, Ci)
+    end
+    residual_products_ilt_all!(rec, tables, locs, g.smv, Bt, C2, np)
+    rec
+end
+
+"Complex element residual of `cell` into `buf.rec`: by matrix products when the buffers exist, else point by point."
+@inline function element_residual_cplx!(buf::SplitWork, g::Group, auxd, cell::Integer)
+    if MATRIX_PRODUCTS[] && buf.C2 !== nothing
+        return element_residual_ilt!(buf.rec, g, buf.xr, buf.xi, auxd, cell, buf.Cr, buf.Ci, buf.C2, buf.Bt)
+    end
+    element_residual_split!(buf.rer, buf.rei, g, buf.xr, buf.xi, auxd, cell)
+    join_parts!(buf.rec, buf.rer, buf.rei)
 end
 
 @inline function join_parts!(c::AbstractArray{ComplexF64}, r::AbstractArray{Float64}, i::AbstractArray{Float64})
@@ -287,7 +404,7 @@ function element_jacobian_il!(K2, g::Group{NSV,NSU}, xr, xi, auxd, cell::Integer
             map((t, W, sv, su) -> point_weights!(W, t, q, iJt, Jt, Φ, hess_weights(sv, su)), tables, Wb, g.smv, g.smu)
             FV = cplx_values(field_values(tables, locs, g.use, xr, q, iJt, Jt, Φ), field_values(tables, locs, g.use, xi, q, iJt, Jt, Φ))
             Aq = map(a -> @inbounds(a[q, cell]), auxd)
-            Tr, Ti = slot_tangent(pf, FV, Aq, Val(NSV), Val(NSU))
+            Tr, Ti = cplx_tangent(g.lin, pf, FV, Aq, Val(NSV), Val(NSU))
             map((t, sm, W, B) -> store_test_weights!(B, sm, W, ql, t.nn), tables, g.smv, Wb, Bb)
             map((smf, Gf) -> map((tg, smg, Wg, G) -> store_trial_block_il!(G, smf, smg, Wg, Tr, Ti, ql, dV, tg.nn),
                                  tables, g.smu, Wb, Gf), g.smv, G2)
@@ -323,8 +440,7 @@ function cells!(::Val{K}, b, A, op::KernelOperator, g::Group, x, dvals, auxd, ce
         for cell in cells
             sc = g.cellmap[cell]
             gather_split!(buf, op, x, dvals, sc)
-            element_residual_split!(buf.rer, buf.rei, g, buf.xr, buf.xi, auxd, cell)
-            scatter_residual!(b, op.fields, join_parts!(buf.rec, buf.rer, buf.rei), sc)
+            scatter_residual!(b, op.fields, element_residual_cplx!(buf, g, auxd, cell), sc)
         end
     else
         K === :jac || error("HyperFEMKernels: block-diagonal assembly of complex-valued spaces is not supported yet")
@@ -382,11 +498,11 @@ end
 "Bytes allocated by one element residual or Jacobian of a group on complex spaces (`allocations`)."
 function _element_allocations(kind::Symbol, op::KernelOperator, g::SplitGroup, x, dvals)
     auxd = materialize_aux(g, 1)
-    buf = SplitWork(g.tables, g.smv, g.smu, g.geo.np, op.ndl, kind !== :residual)
+    buf = SplitWork(g.tables, g.smv, g.smu, g.geo.np, op.ndl, kind === :residual ? :res : :jac, g.rb)
     gather_split!(buf, op, x, dvals, g.cellmap[1])
     if kind === :residual
-        element_residual_split!(buf.rer, buf.rei, g, buf.xr, buf.xi, auxd, 1)
-        return @allocated element_residual_split!(buf.rer, buf.rei, g, buf.xr, buf.xi, auxd, 1)
+        element_residual_cplx!(buf, g, auxd, 1)
+        return @allocated element_residual_cplx!(buf, g, auxd, 1)
     end
     element_jacobian_cplx!(buf, g, auxd, 1)
     @allocated element_jacobian_cplx!(buf, g, auxd, 1)

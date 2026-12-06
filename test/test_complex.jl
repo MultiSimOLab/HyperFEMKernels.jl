@@ -4,7 +4,10 @@
 # the general path), a complex number outside the integral, `conj` on the test function (Gridap's bilinear
 # convention), `update` with another wavenumber, no allocations; a complex vector field on triangles (matrix
 # products with interleaved parts, point by point, several cell shapes); complex data reduced to real values in a
-# real form; and the clear errors and the Gridap fallback of what is not compiled for complex spaces yet.
+# real form; the linear-map shortcut and the factorised Jacobian with complex values (data, a PML tensor, the
+# linearity guard); and the clear errors and the Gridap fallback of what is not compiled for complex spaces yet.
+
+jac_paths(op) = [g.path for g in HK.work_summary(op).groups if g.kind === :jacobian]
 
 function helmholtz_complex(; n=4, order=2, k=(2π * 2) * (1 - 0.02im))
     model = CartesianDiscreteModel((0, 1, 0, 1), (n, n))
@@ -56,9 +59,12 @@ end
     h = helmholtz_complex()
     op = KernelOperator(h.forms_out(h.k^2, im * h.k)..., h.U, h.V; nthreads=1)
     k = 1.3 * h.k
+    @test all(==(:linear_maps), jac_paths(op))
     HK.reset_counters!()
     op2 = update(op, h.forms_out(k^2, im * k)...)
     @test HK.counters()[:update_fast] == 1                   # the same structure: compiled code reused
+    @test HK.counters()[:codegen] == 0 && HK.counters()[:linear_maps_evaluated] > 0
+    @test all(==(:linear_maps), jac_paths(op2))
     x = randn(ComplexF64, num_free_dofs(h.U))
     c = check(h.forms_out(k^2, im * k)..., h.U, h.V, x; op=op2)
     @test c.res < TOL && c.jac < TOL
@@ -89,6 +95,52 @@ end
         end
     end
     @test all(a -> a.bytes == 0, allocations(op, x))
+end
+
+@testset "complex linear maps and factorised Jacobians equal Gridap" begin
+    model = Gridap.Geometry.UnstructuredDiscreteModel(CartesianDiscreteModel((1, 2, 1, 2), (4, 4)))
+    Ω = Triangulation(model); dΩ = Measure(Ω, 6)
+    V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=[1, 2, 5], vector_type=Vector{ComplexF64})
+    U = TrialFESpace(V, 0.0)
+    x = randn(ComplexF64, num_free_dofs(U))
+    # complex data and a complex anisotropic tensor (a PML): linear maps, by products and point by point
+    k2 = CellField(x -> (20.0 - 0.4im) * (1 + 0.3 * x[1]), Ω)
+    function A(x)
+        γ = 1 + 0.5im * x[1]; er = x / norm(x); P = TensorValue(er[1]^2, er[2] * er[1], er[1] * er[2], er[2]^2)
+        (1 / γ) * P + γ * (one(P) - P)
+    end
+    Ac = CellField(A, Ω)
+    res(p, q) = ∫((Ac ⋅ ∇(p)) ⋅ ∇(q) - k2 * (q * p) - q)dΩ
+    jac(p, dp, q) = ∫((Ac ⋅ ∇(dp)) ⋅ ∇(q) - k2 * (q * dp))dΩ
+    op = KernelOperator(res, jac, U, V)
+    @test all(==(:linear_maps), jac_paths(op))
+    for products in (true, false)
+        HK.MATRIX_PRODUCTS[] = products
+        try
+            c = check(res, jac, U, V, x; op)
+            @test c.res < TOL && c.jac < TOL
+        finally
+            HK.MATRIX_PRODUCTS[] = true
+        end
+    end
+    @test all(a -> a.bytes == 0, allocations(op, x))
+    # linear over the reals only (conj of complex data times a test function): not taken as a linear map
+    cd = CellField(x -> (1.0 + x[1]) + 2.0im, Ω)
+    resc(p, q) = ∫(∇(q) ⋅ ∇(p) + (conj ∘ (cd * q)) * p - q)dΩ
+    jacc(p, dp, q) = ∫(∇(q) ⋅ ∇(dp) + (conj ∘ (cd * q)) * dp)dΩ
+    opc = KernelOperator(resc, jacc, U, V)
+    @test !any(==(:linear_maps), jac_paths(opc))
+    c = check(resc, jacc, U, V, x; op=opc)
+    @test c.res < TOL && c.jac < TOL
+    # complex data twice in a product of a test and a trial factor: factorised
+    w = CellField(x -> VectorValue(1.0 + 0.5im, x[2]), Ω)
+    resf(p, q) = ∫((∇(q) ⋅ w) * (∇(p) ⋅ w) + k2 * (q * p) - q)dΩ
+    jacf(p, dp, q) = ∫((∇(q) ⋅ w) * (∇(dp) ⋅ w) + k2 * (q * dp))dΩ
+    opf = KernelOperator(resf, jacf, U, V)
+    @test all(==(:factorised), jac_paths(opf))
+    c = check(resf, jacf, U, V, x; op=opf)
+    @test c.res < TOL && c.jac < TOL
+    @test all(a -> a.bytes == 0, allocations(opf, x))
 end
 
 @testset "complex data reduced to real values in a real form equals Gridap" begin

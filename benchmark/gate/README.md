@@ -55,7 +55,9 @@ Cases (`cases.jl`; groups in `groups.jl`): HyperFEM's nine simulation tests; EM 
 Jacobian, build, `update`, matrix-free prepare and apply, SpMV) and P1 plate; visco-hyperelastic residual,
 Jacobian and internal-variable update; five micro forms on 40³ hexahedra; sparsity pattern build (elasticity Q1
 40³, u–p Q1–Q1 30³); aorta P1–P1 on `TransientModel` (Jacobian, residual, LU of the step); aorta P2–P1
-(`examples/aorta_cfd`: assembly of the step, `update`); hMRE + vacuum 2D (`examples/hmre_vacuum_2d`). Both
+(`examples/aorta_cfd`: assembly of the step, `update`); hMRE + vacuum 2D (`examples/hmre_vacuum_2d`); complex-valued
+Helmholtz 3D Q2 with a wavenumber that depends on x on an unstructured copy of 12³ (residual, Jacobian; group
+`complex`, needs a base with complex-valued spaces). Both
 processes load the cases from the branch, so that they solve the same problems.
 
 ## How it measures

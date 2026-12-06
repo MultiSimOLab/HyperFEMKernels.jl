@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Linear maps, factorised Jacobians and the matrix-product residual on complex-valued spaces.** The linear-map
+  shortcut and the factorised Jacobian are built with complex values (`LinearForm` and `FactorForm` with the value
+  type of the spaces; linearity checked with complex random inputs, so a form linear over the reals only keeps the
+  dual numbers); the complex residual on node-contiguous fields is a product node by node with the real and
+  imaginary coefficients accumulated together. The real path compiles the same code. Helmholtz Q2 64² with a
+  complex k(x) (Mac, Julia 1.13, 1 thread), Jacobian outside the uniform path: 5.0–5.4 ms (Gridap 10.5–10.8 ms;
+  unstructured copy 5.1–5.4 vs 14.1–14.6 ms; non-affine mesh 5.3–5.8 vs 9.9–10.2 ms), residual 2.3–2.5 ms (Gridap
+  3.2–4.9 ms). Helmholtz 3D, unstructured, 1 thread: Q2 16³ Jacobian 136 ms (Gridap 668 ms), residual 19 ms (52 ms);
+  Q3 10³ Jacobian 259 ms (1408 ms), residual 17 ms (56 ms). A complex case in the performance gate (group `complex`).
+
 - **Complex-valued FE spaces.** `KernelOperator` assembles spaces with real shape functions and complex values
   (`vector_type = Vector{ComplexF64}`): the integrand is evaluated once per point in complex arithmetic with real dual
   slots, and the real and imaginary parts of the residual coefficients and of the tangent are contracted with the real
@@ -13,8 +23,7 @@
   integrand; a complex integrand on real spaces, a real unknown for a complex operator and a real `b` or `A` are clear
   errors. Helmholtz Q2 64² (Mac, Julia 1.13, 1 thread), Jacobian outside the uniform path: 7.7–8.3 ms with k(x) on
   the Cartesian mesh (Gridap 10.5–10.7 ms), 7.7–8.3 ms on its unstructured copy (Gridap 14.0–14.2 ms), 8.2–8.8 ms on
-  a non-affine mesh (Gridap 9.9–10.0 ms); on the uniform path 0.22 ms (Gridap 1.2 ms). Not yet for complex spaces: linear maps and factorised Jacobians, the
-  matrix-free Jacobian, `KernelFunctional`, H(div) fields (clear errors) and skeleton integrals (Gridap fallback).
+  a non-affine mesh (Gridap 9.9–10.0 ms); on the uniform path 0.22 ms (Gridap 1.2 ms). Not yet for complex spaces: the matrix-free Jacobian, `KernelFunctional`, H(div) fields (clear errors) and skeleton integrals (Gridap fallback).
 - **One element matrix per cell shape.** When the cells of a Jacobian group are translates of at most 8 shapes
   (detected once from the node coordinates, with the round-off tolerance of the affine-cell detection) and the
   integrand reads only test and trial functions and numbers (no unknown, no data that changes from cell to cell),
