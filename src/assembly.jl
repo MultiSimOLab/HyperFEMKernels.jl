@@ -87,7 +87,22 @@ mutable struct Group{NSV,NSU,PF,TT,AUX,SV,SU,D,NF,LF,JF,UU,RB,GW} <: AbstractGro
     const colors::Vector{Vector{Int32}}  # integration cells per colour
     const wkey::UInt                     # identity of the quadrature weights of its terms (`rebind`)
     const work::GW                       # element buffers per task (`GroupWork`, `task_buffers`), reused across assemblies
+    const ucells::Vector{Int32}          # uniform Jacobian group (`is_uniform`): its integration cells (those of its colours;
+                                         # a boundary group's columns are all the faces), in increasing order
+    const class::Vector{Int32}           # geometry class of each cell of `ucells`
+    const reps::Vector{Int32}            # representative integration cell of each class; the three are empty if not uniform
+    const Ke::Matrix{Float64}            # ndl² × number of classes: element matrix of each class in the order of `nzpos`
 end
+
+"""
+Whether group `g` qualifies for a Jacobian assembled from one element matrix per geometry class
+(`uniform_jacobian!`): the cells are translates of a few shapes (`geometry_classes`) and the integrand reads
+nothing that changes from cell to cell (no unknown, no auxiliary data). `run_cells!` takes that path only when,
+besides, the fields have no dof signs (H(div)) and `HFK_UNIFORM_CELLS` is not `0`.
+"""
+is_uniform(g) = false
+is_uniform(g::Group) = !isempty(g.reps)
+const UNIFORM_CELLS = Ref(true)
 
 "Derivatives of the unknown of field `f` (on `side`) that the terms evaluate at the points."
 function field_use(terms::Vector{Term}, f::Int; side::Symbol=:cell)
@@ -143,9 +158,20 @@ function Group(terms::Vector{Term}, trian::Triangulation, Uspaces, locs, D::Int,
     end
     ndl = locs[end] + ndofs(tables[end])
     work = group_work(tables, smv, smu, geo.np, ndl)
+    ucells, class, reps = uniform_classes(pf, terms, geo, colors)
+    Ke = zeros(isempty(reps) ? 0 : ndl^2, length(reps))
     Group{pf.test.nslots,pf.trial.nslots,typeof(pf),typeof(tables),AUX,typeof(smv),typeof(smu),D,NF,typeof(lin),typeof(geo.Jf),typeof(use),typeof(rb),typeof(work)}(
         pf, lin, NTuple{NF,Int}(locs), tables, use, rb, geo, aux, smv, smu, trian, collect(xq), Ref{Any}(nothing), cellmap, colors,
-        objectid(terms[1].weights), work)
+        objectid(terms[1].weights), work, ucells, class, reps, Ke)
+end
+
+"Geometry classes of a Jacobian group whose integrand reads only test and trial functions and numbers (`is_uniform`); empty otherwise."
+function uniform_classes(pf::PointForm, terms::Vector{Term}, geo::GeoTable, colors::Vector{Vector{Int32}})
+    none = (Int32[], Int32[], Int32[])
+    pf.trial.nslots > 0 && pf.test.nslots > 0 && isempty(pf.aux) && isempty(leaves(terms, :unknown)) || return none
+    cells = sort!(reduce(vcat, colors; init=Int32[]))
+    class, reps = geometry_classes(geo.coords, cells)
+    isempty(reps) ? none : (cells, class, reps)
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -175,7 +201,8 @@ function rebind(g::Group, terms::Vector{Term})
     pf = PointForm(terms, g.pf)
     aux = Tuple(engine_aux(a.array, g.geo, () -> group_columns(g.colors), eachindex(g.cellmap)) for a in pf.aux)
     lin = rebind_lin(g.lin, terms, pf, g.tables, aux)
-    typeof(g)(pf, lin, g.locs, g.tables, g.use, g.rb, g.geo, aux, g.smv, g.smu, g.trian, g.xq, g.auxcache, g.cellmap, g.colors, g.wkey, g.work)
+    typeof(g)(pf, lin, g.locs, g.tables, g.use, g.rb, g.geo, aux, g.smv, g.smu, g.trian, g.xq, g.auxcache, g.cellmap, g.colors, g.wkey, g.work,
+              g.ucells, g.class, g.reps, g.Ke)
 end
 
 rebind_groups(groups::Vector{Any}, forms::Vector{Form}) = Any[rebind(g, terms_of(g, forms)) for g in groups]
@@ -1368,6 +1395,7 @@ function read_env_settings!()
     POINT_BLOCK[] = env_int("HFK_POINT_BLOCK", 12)
     AFFINE_GEOMETRY[] = affine_geometry_from_env()
     FACTORISE[] = env_flag("HFK_FACTORISE", true)
+    UNIFORM_CELLS[] = env_flag("HFK_UNIFORM_CELLS", true)
     nothing
 end
 point_block(np::Int) = (qb = POINT_BLOCK[]; qb <= 0 ? np : min(qb, np))
@@ -1411,6 +1439,9 @@ end
 # Threaded CPU driver: colours, then chunks of cells per task.
 
 function run_cells!(kind::Val, b, A, op::KernelOperator, g::AbstractGroup, x, dvals)
+    if kind === Val(:jac) && is_uniform(g) && UNIFORM_CELLS[] && !op.signed
+        return uniform_jacobian!(A, op, g, x, dvals)
+    end
     auxd = aux_data(op, g)
     for color in g.colors
         # tasks of at least WORK_PER_TASK "units" (points × element-matrix entries per cell)
@@ -1429,6 +1460,48 @@ function run_cells!(kind::Val, b, A, op::KernelOperator, g::AbstractGroup, x, dv
         end
     end
     nothing
+end
+
+"""
+Jacobian of a uniform group (`is_uniform`) into the nonzeros `nzv`: the element matrix of each geometry class,
+computed on its representative cell with the usual element kernels at every assembly (so it follows `update`),
+is added at the precomputed positions of every cell, in their natural order on the calling task.
+"""
+function uniform_jacobian!(nzv, op::KernelOperator, g::Group, x, dvals)
+    auxd = aux_data(op, g)
+    buf = task_buffers(g, Val(:jac), op, 1)
+    ndl, Ke, KeT = op.ndl, g.Ke, buf.KeT
+    mm = MATRIX_PRODUCTS[] && buf.Wb !== nothing
+    for (k, r) in enumerate(g.reps)
+        gather_cell!(buf.xl, op.fields, x, dvals, g.cellmap[r])
+        if mm
+            element_jacobian_mm!(KeT, g, buf.xl, auxd, r, buf.Wb, buf.Bb, buf.Gb, buf.qb)
+        else
+            element_jacobian!(KeT, g, buf.xl, auxd, r, buf.dNb)
+        end
+        @inbounds for jj in 1:ndl, ii in 1:ndl
+            Ke[ii+(jj-1)*ndl, k] = KeT[jj, ii]
+        end
+    end
+    # the scatter runs on the calling task, cells in their natural order: it costs about one read and one add
+    # per matrix entry, and the result does not depend on the number of threads. A scatter split into short tasks
+    # was measured to slow down the next threaded residual on macOS in some runs (Mac M5 Max, Julia 1.13, 3D Q2
+    # 24³, 4 threads: 8.1–8.9 → 11.4–12.5 ms; not reproduced in others), so it is kept on one task
+    scatter_uniform!(nzv, op.pattern.nzpos, g, ndl^2)
+    nothing
+end
+
+"Add the class matrix of each cell of the group at its positions in `nzv`."
+function scatter_uniform!(nzv, nzpos::Matrix{Int32}, g::Group, n2::Int)
+    Ke, class, cells, cellmap = g.Ke, g.class, g.ucells, g.cellmap
+    @inbounds for i in eachindex(cells)
+        k, sc = class[i], cellmap[cells[i]]
+        for e in 1:n2
+            p = nzpos[e, sc]
+            p > 0 && (nzv[p] += Ke[e, k])
+        end
+    end
+    nzv
 end
 
 """
