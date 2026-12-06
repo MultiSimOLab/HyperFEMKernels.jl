@@ -136,6 +136,11 @@ end
         op3 = update(op2, r1, j1)
         same_as_fresh(op3, r1, j1, U, V)
     end
+    # an integer number that is 0 when the operator is built: the positions of its term are not lost
+    p = poisson_2d(; order=2)
+    fs(s) = ((u, v) -> ∫(∇(v) ⋅ ∇(u) + s * (v * u))p.dΩ, (u, du, v) -> ∫(∇(v) ⋅ ∇(du) + s * (v * du))p.dΩ)
+    ops = KernelOperator(fs(0)..., p.U, p.V)
+    same_as_fresh(update(ops, fs(3)...), fs(3)..., p.U, p.V)
 end
 
 @testset "the fast path allocates independently of the mesh size (no tables, no auxiliary buffers)" begin

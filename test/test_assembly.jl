@@ -218,10 +218,18 @@ end
     # the buffers are shared by the groups `update` rebinds: no new allocation after an update either
     op2 = update(op, res, jac)
     @test rbytes(b, op2, x) == 0
-    # multi-field (Dirichlet values gathered per field)
+    # multi-field (Dirichlet values gathered per field), also with fields of one concrete space type (stored inline
+    # in the multi-field space: reading one copied it)
     p = coupled_3d()
     op = KernelOperator(p.res, p.jac, p.U, p.V; nthreads=1)
     x = randx(p.U); b = Algebra.residual(op, x); A = Algebra.jacobian(op, x)
+    @test rbytes(b, op, x) == 0 && jbytes(A, op, x) == 0
+    q = poisson_2d(; order=2)
+    V2 = MultiFieldFESpace([q.V, q.V]); U2 = MultiFieldFESpace([q.U, q.U])
+    res2((u, w), (v, z)) = ∫(∇(v) ⋅ ∇(u) + ∇(z) ⋅ ∇(w) + v * w)q.dΩ
+    jac2((u, w), (du, dw), (v, z)) = ∫(∇(v) ⋅ ∇(du) + ∇(z) ⋅ ∇(dw) + v * dw)q.dΩ
+    op = KernelOperator(res2, jac2, U2, V2; nthreads=1)
+    x = randx(U2); b = Algebra.residual(op, x); A = Algebra.jacobian(op, x)
     @test rbytes(b, op, x) == 0 && jbytes(A, op, x) == 0
     # with threads: a fixed amount per call (the tasks), the same for a mesh 4 × larger
     w = HK.WORK_PER_TASK[]

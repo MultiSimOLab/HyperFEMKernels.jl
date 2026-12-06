@@ -84,8 +84,8 @@ rand_value(::Type{T}) where {T<:MultiValue} = T(ntuple(_ -> rand(), ncomp(T)))
 comp(x::Complex, k) = x
 ncomp(::Type{<:Complex}) = 1
 unit_value(::Type{T}, k) where {T<:Complex} = one(T)
-rand_value(::Type{T}) where {T<:Complex} = T(rand(), rand())
-rand_value(::Type{T}) where {S,T<:MultiValue{S,<:Complex}} = T(ntuple(_ -> complex(rand(), rand()), ncomp(T)))
+rand_value(::Type{T}) where {T<:Complex{<:AbstractFloat}} = T(rand(), rand())
+rand_value(::Type{T}) where {S,T<:MultiValue{S,<:Complex{<:AbstractFloat}}} = T(ntuple(_ -> complex(rand(), rand()), ncomp(T)))
 
 "Types of `FV[f]` (value, gradient and, for nodal fields, Hessian) of a field."
 field_types(::FieldTable{D,Float64}) where {D} = (Float64, VectorValue{D,Float64}, TensorValue{D,D,Float64,D * D})
@@ -165,7 +165,9 @@ function LinearForm(terms0::Vector{Term}, pf::PointForm, tables, aux::Tuple, kin
     catch err
         return _nolin("state function failed on sample data: $(sprint(showerror, err))")
     end
-    all(X -> isconcretetype(X) && (X <: Real || X <: MultiValue || (T !== Float64 && X <: Complex)), ST.parameters) ||
+    supported(X) = T === Float64 ? (X <: Real || X <: MultiValue) :     # complex spaces: complex inputs of floats only
+        (X <: Real || X <: Complex{<:AbstractFloat} || (X <: MultiValue && eltype(X) <: Union{Real,Complex{<:AbstractFloat}}))
+    all(X -> isconcretetype(X) && supported(X), ST.parameters) ||
         return _nolin("state inputs have unsupported types: $ST")
     nsv, nsu = pf.test.nslots, pf.trial.nslots
     maps = SparseMapT{T}[]
@@ -298,8 +300,20 @@ function random_params(ops::Tuple, consts::Vector{Int})
 end
 random_param(x::AbstractFloat) = typeof(x)(0.5 + rand())
 random_param(x::Complex{<:AbstractFloat}) = typeof(x)(0.5 + rand(), 0.5 + rand())
-random_param(x::MultiValue) = eltype(x) <: AbstractFloat ? typeof(x)(Tuple(0.5 + rand() for _ in 1:ncomp(typeof(x)))) : x
-random_param(x) = x            # integers (e.g. exponents), booleans: structural, kept
+function random_param(x::MultiValue)
+    E = eltype(x)
+    E <: AbstractFloat && return typeof(x)(Tuple(0.5 + rand() for _ in 1:ncomp(typeof(x))))
+    # complex tensors and vectors too: a zero component now must not hide a position that `update` fills later
+    E <: Complex{<:AbstractFloat} && return typeof(x)(Tuple(complex(0.5 + rand(), 0.5 + rand()) for _ in 1:ncomp(typeof(x))))
+    E <: Integer && !(E <: Bool) && return typeof(x)(Tuple(c == 0 ? random_param(c) : c for c in x.data))
+    x
+end
+# integers (e.g. exponents) are structural and kept, but not a zero: a term multiplied by an integer that is 0 when the
+# operator is built would lose its positions, and `update` with another value would give a wrong result. A zero
+# exponent made random only keeps the group off the linear maps (the result is the same).
+random_param(x::Union{Signed,Unsigned}) = x == 0 ? typeof(x)(rand(2:9)) : x
+random_param(x::Complex{<:Union{Signed,Unsigned}}) = x == 0 ? typeof(x)(rand(2:9), rand(2:9)) : x
+random_param(x) = x            # booleans and other values: structural, kept
 
 """
 Generated function (V, S) -> SVector{N}: static application of the sparse maps, with the values of their

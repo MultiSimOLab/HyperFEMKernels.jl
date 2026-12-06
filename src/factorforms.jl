@@ -205,7 +205,7 @@ function factor_code(terms::Vector{Term}, pf::PointForm, ::Type{T}=Float64) wher
 end
 
 "Copies of the auxiliary values of a point with random values of the same types (random signs if `signs`)."
-rand_aux(As, signs::Bool) = map(x -> x isa Union{AbstractFloat,Complex,MultiValue} ? (signs && rand(Bool) ? -1 : 1) * rand_value(typeof(x)) : x, As)
+rand_aux(As, signs::Bool) = map(x -> x isa Union{AbstractFloat,Complex{<:AbstractFloat},MultiValue} ? (signs && rand(Bool) ? -1 : 1) * rand_value(typeof(x)) : x, As)
 
 """
     FactorForm(terms, pf, tables, aux[, T]) -> FactorForm or nothing
