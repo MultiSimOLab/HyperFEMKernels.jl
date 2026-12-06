@@ -11,6 +11,14 @@
   260 → 3.3 ms, Gridap 40 ms; 3D Q1 24³: 21 → 0.25 ms, Gridap 2.4 ms; P2 tetrahedra 12³: 20 → 0.31 ms; Mac M5 Max,
   Julia 1.13). It also applies to unstructured copies of such meshes and to simplexified ones. Results change at
   round-off level and no longer depend on the number of threads on this path. `HFK_UNIFORM_CELLS=0` disables it.
+- **A field on other cells goes to Gridap.** A multi-field space with a field whose space lives on other cells than
+  the first field (a sub-triangulation, or the same cells in another order) made `KernelOperator` fail
+  (`BoundsError`) or, with as many cells, assemble a wrong matrix without warning, and `KernelFunctional` read out of
+  bounds. Both are now evaluated entirely by Gridap, with a warning (support: issue #85).
+- **p-multigrid transfers without tasks on one thread.** `prolongate!`/`restrict!` no longer spawn a task for a
+  colour handled by one chunk (they allocated ~8 KB per call with one thread).
+- **Docs:** after changing a value the form uses (a number in it, or a value read inside one of its functions), call
+  `update`; the compiled operator may keep the previous value until then.
 
 ## 0.2.6
 
