@@ -62,12 +62,18 @@ The [README](../../README.md) has the short overview.
 - **Complex-valued spaces.** FE spaces with real shape functions and complex values
   (`TestFESpace(...; vector_type = Vector{ComplexF64})`: time-harmonic problems, a complex wavenumber, complex
   material constants) are assembled with the same kernels: the integrand is evaluated in complex arithmetic and the
-  real and imaginary parts are contracted with the real tables separately (about twice the cost of the real
-  problem). Gridap's bilinear convention: nothing is conjugated (`conj` on a test or trial function has no effect),
-  so a Helmholtz matrix is complex symmetric. Complex numbers inside or outside the integrals are parameters
-  (`update` with another frequency reuses the compiled code). Not yet for complex spaces: the linear maps and
-  factorised Jacobians (the nested dual numbers are used), the matrix-product path, the matrix-free Jacobian,
-  `KernelFunctional` and H(div) fields (clear errors), skeleton integrals (Gridap fallback).
+  real and imaginary parts are contracted with the real tables (the Jacobian by matrix products with the two parts
+  interleaved, one real product per block). Without the linear maps the complex Jacobian costs about twice the real
+  one (Helmholtz Q2 64², 1 thread). Gridap's bilinear convention: nothing is conjugated (`conj` on a test or trial
+  function has no effect), so a Helmholtz matrix is complex symmetric. The unknowns, residual and Jacobian are
+  complex (`zero_initial_guess`, `allocate_residual`, `allocate_jacobian`; `sparsity_pattern(op)` stays a real
+  pattern). Complex numbers in volume integrals and complex scalars multiplying integrals are parameters (`update`
+  with another frequency reuses the compiled code); a number inside a boundary integral reaches the kernels as data
+  per face (Gridap evaluates it, a few hundred bytes per assembly, also on real spaces): write `c * ∫(…)dΓ`. Real
+  spaces accept complex data reduced to real values inside the integrand (`abs2 ∘ c`, `real ∘ wh`); a complex
+  integrand on real spaces is a clear error. Not yet for complex spaces: the linear maps and factorised Jacobians
+  (phase C3), the matrix-free Jacobian, `KernelFunctional` and H(div) fields wherever they are compiled (clear
+  errors), skeleton integrals (Gridap fallback).
 - **Cheap updates.** Numbers in the weak form (load factors, time steps, material parameters) are
   run-time parameters: `update(op, res, jac)` with forms of the same structure (same measures,
   operations and constants up to their values, same FE functions, functions of the coordinates of

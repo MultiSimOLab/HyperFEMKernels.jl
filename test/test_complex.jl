@@ -2,8 +2,9 @@
 # split real and imaginary parts and reuse the real kernels (`complex.jl`). Checked against Gridap on a Helmholtz
 # problem with a complex wavenumber, complex Robin and Dirichlet data (volume: uniform Jacobian groups; boundary:
 # the general path), a complex number outside the integral, `conj` on the test function (Gridap's bilinear
-# convention), `update` with another wavenumber, no allocations, and the clear errors and the Gridap fallback of
-# what is not compiled for complex spaces yet.
+# convention), `update` with another wavenumber, no allocations; a complex vector field on triangles (matrix
+# products with interleaved parts, point by point, several cell shapes); complex data reduced to real values in a
+# real form; and the clear errors and the Gridap fallback of what is not compiled for complex spaces yet.
 
 function helmholtz_complex(; n=4, order=2, k=(2π * 2) * (1 - 0.02im))
     model = CartesianDiscreteModel((0, 1, 0, 1), (n, n))
@@ -66,6 +67,41 @@ end
     @test (@allocated jacobian!(A, op2, x)) == 0
 end
 
+@testset "complex vector field on triangles: products, point by point, several cell shapes" begin
+    model = simplexify(CartesianDiscreteModel((0, 1, 0, 1), (3, 3)))
+    dΩ = Measure(Triangulation(model), 4)
+    V = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2); dirichlet_tags="boundary",
+                    vector_type=Vector{ComplexF64})
+    U = TrialFESpace(V, VectorValue(0.0, 0.0))
+    k2 = (6.0 - 0.3im)^2
+    res(u, v) = ∫(∇(v) ⊙ ∇(u) - k2 * (v ⋅ u) - v ⋅ VectorValue(1.0 + 0.0im, 1.0im))dΩ
+    jac(u, du, v) = ∫(∇(v) ⊙ ∇(du) - k2 * (v ⋅ du))dΩ
+    op = KernelOperator(res, jac, U, V)
+    @test any(g -> HK.is_uniform(g) && length(g.reps) > 1, op.jgroups)   # one element matrix per cell shape, several
+    x = randn(ComplexF64, num_free_dofs(U))
+    for (products, uniform) in ((true, true), (true, false), (false, false))
+        HK.MATRIX_PRODUCTS[] = products; HK.UNIFORM_CELLS[] = uniform
+        try
+            c = check(res, jac, U, V, x; op)
+            @test c.res < TOL && c.jac < TOL
+        finally
+            HK.MATRIX_PRODUCTS[] = true; HK.UNIFORM_CELLS[] = true
+        end
+    end
+    @test all(a -> a.bytes == 0, allocations(op, x))
+end
+
+@testset "complex data reduced to real values in a real form equals Gridap" begin
+    h = helmholtz_complex()
+    Vr = TestFESpace(h.model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags="dirichlet"); Ur = TrialFESpace(Vr, 0.0)
+    c = CellField(x -> exp(im * x[1]), h.Ω)
+    wh = FEFunction(h.U, randn(ComplexF64, num_free_dofs(h.U)))
+    res(u, v) = ∫((abs2 ∘ c) * (v * u) + (real ∘ wh) * (∇(v) ⋅ ∇(u)) - v * (imag ∘ (c * u)))h.dΩ
+    jac(u, du, v) = ∫((abs2 ∘ c) * (v * du) + (real ∘ wh) * (∇(v) ⋅ ∇(du)) - v * (imag ∘ (c * du)))h.dΩ
+    cr = check(res, jac, Ur, Vr, randn(num_free_dofs(Ur)))
+    @test cr.res < TOL && cr.jac < TOL
+end
+
 @testset "complex: what is not compiled yet" begin
     h = helmholtz_complex()
     res, jac = h.forms(h.k^2, im * h.k)
@@ -73,7 +109,12 @@ end
     op = KernelOperator(res, jac, h.U, h.V)
     x = randn(ComplexF64, num_free_dofs(h.U))
     @test_throws ArgumentError residual!(zeros(length(x)), op, x)                 # a real residual vector
-    # complex numbers with real spaces
+    @test_throws ArgumentError residual!(Algebra.allocate_residual(op, x), op, real(x))   # a real unknown
+    @test_throws ArgumentError KernelFunctional(u -> ∫(abs2 ∘ u)h.dΩ, h.U)
+    mt = simplexify(CartesianDiscreteModel((0, 1, 0, 1), (2, 2))); dq = Measure(Triangulation(mt), 2)
+    Vq = TestFESpace(mt, ReferenceFE(raviart_thomas, Float64, 0); conformity=:Hdiv, vector_type=Vector{ComplexF64})
+    @test_throws ErrorException KernelOperator((u, v) -> ∫(v ⋅ u)dq, (u, du, v) -> ∫(v ⋅ du)dq, TrialFESpace(Vq), Vq)
+    # a complex integrand with real spaces
     Vr = TestFESpace(h.model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags="dirichlet"); Ur = TrialFESpace(Vr, 0.0)
     @test_throws ErrorException KernelOperator(res, jac, Ur, Vr)
     # a skeleton term: assembled by Gridap (fallback with a warning), equal to Gridap

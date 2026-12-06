@@ -23,23 +23,30 @@ end
 "Value type of the unknowns of `op` (`Float64` or `ComplexF64`)."
 value_type(op::KernelOperator) = eltype(get_vector_type(op.U))
 
-is_complex_type(::Type{T}) where {T} = T <: Complex || (T <: MultiValue && eltype(T) <: Complex)
-has_complex_data(n::Const) = is_complex_type(typeof(n.value))
-has_complex_data(n::Aux) = is_complex_type(eltype(eltype(n.array)))
-has_complex_data(n::Op) = any(has_complex_data, n.args)
-has_complex_data(::Node) = false
-has_complex_data(forms::Vector{Form}) = any(f -> any(t -> has_complex_data(t.expr), f.terms), forms)
+is_complex_type(::Type{T}) where {T} = T !== Union{} && (T <: Complex || (T <: MultiValue && eltype(T) <: Complex))
 
 """
-Checks the value types of an operator before compiling it: the same type in every trial and test space; complex
-numbers or data in the forms need complex spaces; with complex spaces, no matrix-free Jacobian and no H(div)
+Value type of a node of the integrand, inferred from the types of its leaves, constants and data (`Any` when it
+cannot be inferred). With real spaces the test and trial functions are real, so a complex root means that the
+integrand itself is complex; complex data reduced to real values inside it (`abs2 ∘ c`, `real ∘ wh`) is not.
+"""
+node_type(n::Leaf) = n.T
+node_type(n::Const) = typeof(n.value)
+node_type(n::Aux) = eltype(eltype(n.array))
+node_type(n::Op) = Base.promote_op(n.f, map(node_type, n.args)...)
+node_type(::Node) = Any
+has_complex_output(forms::Vector{Form}) = any(f -> any(t -> is_complex_type(node_type(t.expr)), f.terms), forms)
+
+"""
+Checks the value types of an operator before compiling it: the same type in every trial and test space; a complex
+integrand needs complex spaces (complex data reduced to real values inside a real integrand is fine); with complex spaces, no matrix-free Jacobian and no H(div)
 fields yet.
 """
 function check_value_types(Us, Vs, rforms, jforms, jacobian::Symbol, signed::Bool)
     Tv = space_value_type(vcat(collect(Us), collect(Vs)))
     if Tv === Float64
-        (has_complex_data(rforms) || has_complex_data(jforms)) &&
-            error("HyperFEMKernels: the weak form has complex numbers or data: use FE spaces with complex values " *
+        (has_complex_output(rforms) || has_complex_output(jforms)) &&
+            error("HyperFEMKernels: the integrand of the weak form is complex: use FE spaces with complex values " *
                   "(`TestFESpace(...; vector_type = Vector{ComplexF64})`)")
     else
         jacobian === :matrixfree && throw(ArgumentError("HyperFEMKernels: the matrix-free Jacobian does not support " *
@@ -49,12 +56,14 @@ function check_value_types(Us, Vs, rforms, jforms, jacobian::Symbol, signed::Boo
     Tv
 end
 
-"Refuses vectors and matrices of a value type that does not match the operator's (a complex `x` for a real operator, a real `b` or `A` for a complex one)."
+"Refuses vectors and matrices of a value type that does not match the operator's (a complex `x` for a real operator, a real `x`, `b` or `A` for a complex one)."
 @inline function check_assembly_types(op::KernelOperator, out, x)
     Tv = value_type(op)
     if Tv === Float64
         eltype(x) <: Complex && throw(ArgumentError("HyperFEMKernels: complex values for an operator on real FE spaces"))
     else
+        eltype(x) <: Complex || throw(ArgumentError("HyperFEMKernels: the unknowns of an operator on complex FE spaces are " *
+                                                    "complex: use `zero_initial_guess(op)` or a `Vector{ComplexF64}`"))
         eltype(out) <: Complex || throw(ArgumentError("HyperFEMKernels: the residual and the Jacobian of an operator on " *
                                                       "complex FE spaces are complex: allocate them with `allocate_residual`/`allocate_jacobian`"))
     end
@@ -119,8 +128,13 @@ end
 # ---------------------------------------------------------------------------------------------
 # Buffers and element functions
 
-"Element buffers of a group on complex spaces (one set per task): local values and their parts, element vectors and matrices by part."
-struct SplitWork{W}
+"""
+Element buffers of a group on complex spaces (one set per task): local values and their parts, element vectors and
+matrices by part, and for the Jacobian by matrix products (node-contiguous fields) the weights, the test weights `Bb`
+and the trial blocks `G2` with real and imaginary parts interleaved by rows, and the element matrix `K2` (transposed:
+rows `2j-1`, `2j` are the real and imaginary parts of trial dof `j`, the memory of a complex `ndl × ndl` matrix).
+"""
+struct SplitWork{W,WB,BB,GB}
     xl::Vector{ComplexF64}
     xr::Vector{Float64}
     xi::Vector{Float64}
@@ -131,13 +145,28 @@ struct SplitWork{W}
     Ki::Matrix{Float64}
     Kc::Matrix{ComplexF64}
     dNb::W
+    Wb::WB
+    Bb::BB
+    G2::GB
+    K2::Matrix{Float64}
+    qb::Int
 end
-SplitWork(tables, ndl::Int) = SplitWork(zeros(ComplexF64, ndl), zeros(ndl), zeros(ndl), zeros(ndl), zeros(ndl),
-                                        zeros(ComplexF64, ndl), zeros(ndl, ndl), zeros(ndl, ndl), zeros(ComplexF64, ndl, ndl),
-                                        map(t -> zeros(t.nn, wcols(t)), tables))
+function SplitWork(tables, smv, smu, np::Int, ndl::Int, products::Bool)
+    products &= all(t -> t isa AbstractFieldTable{<:Any,<:Any,<:Any,<:Any,true}, tables)
+    Wb, Bb, G2 = if products
+        W, B, G = mm_buffers(tables, smv, smu, np)
+        (W, B, map(Gf -> map(Gk -> zeros(2size(Gk, 1), size(Gk, 2), size(Gk, 3), size(Gk, 4)), Gf), G))
+    else
+        (nothing, nothing, nothing)
+    end
+    SplitWork(zeros(ComplexF64, ndl), zeros(ndl), zeros(ndl), zeros(ndl), zeros(ndl), zeros(ComplexF64, ndl),
+              zeros(ndl, ndl), zeros(ndl, ndl), zeros(ComplexF64, ndl, ndl), map(t -> zeros(t.nn, wcols(t)), tables),
+              Wb, Bb, G2, zeros(products ? 2ndl : 0, products ? ndl : 0), point_block(np))
+end
 
 group_work(tables, smv, smu, np::Int, ndl::Int, ::Type{Float64}) = group_work(tables, smv, smu, np, ndl)
-group_work(tables, smv, smu, np::Int, ndl::Int, ::Type{ComplexF64}) = GroupWork(SplitWork(tables, ndl), SplitWork(tables, ndl))
+group_work(tables, smv, smu, np::Int, ndl::Int, ::Type{ComplexF64}) =
+    GroupWork(SplitWork(tables, smv, smu, np, ndl, false), SplitWork(tables, smv, smu, np, ndl, true))
 
 "Local values of `cell` (complex) and their real and imaginary parts."
 @inline function gather_split!(buf::SplitWork, op::KernelOperator, x, dvals, cell::Integer)
@@ -198,6 +227,96 @@ end
     c
 end
 
+"""
+`G2[2m-1, r, k, c]`, `G2[2m, r, k, c]`: real and imaginary parts of the trial block of point `q` (`store_trial_block!`
+with the two parts of the tangent). The product of the complex block by the real test weights is then the real
+product with twice the rows.
+"""
+@inline function store_trial_block_il!(G2, spf::SlotSpec{NCf,LVf}, spg::SlotSpec{NCg,LVg}, Wg, Tr, Ti, q::Int, dV,
+                                       NNg::Int) where {NCf,LVf,NCg,LVg}
+    (LVf == 0 || LVg == 0) && return G2
+    colsg = ntuple(ll -> wcol(spg, ll), Val(LVg))
+    @inbounds for c in 1:NCf, k in 1:NCg, jj in 1:LVf
+        zr = ntuple(ll -> dV * Tr[spf.sm[c, jj], spg.sm[k, ll]], Val(LVg))
+        zi = ntuple(ll -> dV * Ti[spf.sm[c, jj], spg.sm[k, ll]], Val(LVg))
+        r = (q - 1) * LVf + jj
+        @simd for m in 1:NNg
+            ar = 0.0
+            ai = 0.0
+            for ll in 1:LVg
+                w = Wg[m, colsg[ll]]
+                ar += zr[ll] * w
+                ai += zi[ll] * w
+            end
+            G2[2m-1, r, k, c] = ar
+            G2[2m, r, k, c] = ai
+        end
+    end
+    G2
+end
+
+"Products of one block (f, g) into `K2` (rows of trial dof `j`: `2j-1`, `2j`), with the real `gemm_add!`."
+@inline function block_products_il!(K2, tf::AbstractFieldTable{D,Tf,NNf,NCf,true}, locf::Int, spf::SlotSpec{NCf,LVf}, B,
+                                    tg::AbstractFieldTable{D,Tg,NNg,NCg,true}, locg::Int, spg::SlotSpec{NCg,LVg}, G2,
+                                    np::Int) where {D,Tf,NNf,NCf,LVf,Tg,NNg,NCg,LVg}
+    (LVf == 0 || LVg == 0) && return K2
+    R = np * LVf
+    for c in 1:NCf, k in 1:NCg
+        gemm_add!(K2, 2 * (locg + tg.ldof[1, k] - 1), locf + tf.ldof[1, c] - 1, G2, k, c, B, 2NNg, NNf, R)
+    end
+    K2
+end
+
+"""
+Element Jacobian of `cell` on complex spaces as matrix products (node-contiguous fields): one real product per block
+with the real and imaginary parts interleaved (`K2`, see `SplitWork`); the points in blocks of `qb` as in
+`element_jacobian_mm!`.
+"""
+function element_jacobian_il!(K2, g::Group{NSV,NSU}, xr, xi, auxd, cell::Integer, Wb, Bb, G2, qb::Int) where {NSV,NSU}
+    fill!(K2, 0.0)
+    tables, locs, pf = g.tables, g.locs, g.pf
+    np = g.geo.np
+    hu = hess_use(g)
+    cg = cell_geometry(g.geo, cell)
+    for q0 in 1:qb:np
+        nq = min(qb, np - q0 + 1)
+        for ql in 1:nq
+            q = q0 + ql - 1
+            dV, iJt, Jt = point_geometry(g.geo, cg, q, cell)
+            Φ = point_curvature(g.geo, cg, q, cell, hu)
+            map((t, W, sv, su) -> point_weights!(W, t, q, iJt, Jt, Φ, hess_weights(sv, su)), tables, Wb, g.smv, g.smu)
+            FV = cplx_values(field_values(tables, locs, g.use, xr, q, iJt, Jt, Φ), field_values(tables, locs, g.use, xi, q, iJt, Jt, Φ))
+            Aq = map(a -> @inbounds(a[q, cell]), auxd)
+            Tr, Ti = slot_tangent(pf, FV, Aq, Val(NSV), Val(NSU))
+            map((t, sm, W, B) -> store_test_weights!(B, sm, W, ql, t.nn), tables, g.smv, Wb, Bb)
+            map((smf, Gf) -> map((tg, smg, Wg, G) -> store_trial_block_il!(G, smf, smg, Wg, Tr, Ti, ql, dV, tg.nn),
+                                 tables, g.smu, Wb, Gf), g.smv, G2)
+        end
+        map((tf, lf, smf, B, Gf) -> map((tg, lg, smg, G) -> block_products_il!(K2, tf, lf, smf, B, tg, lg, smg, G, nq),
+                                        tables, locs, g.smu, Gf), tables, locs, g.smv, Bb, G2)
+    end
+    K2
+end
+
+"Add an interleaved element Jacobian (`K2`) to the nonzeros of the global matrix."
+@inline function scatter_jacobian_il!(nzv, nzpos::Matrix{Int32}, K2, ndl::Int, cell::Integer)
+    @inbounds for jj in 1:ndl, ii in 1:ndl
+        p = nzpos[ii+(jj-1)*ndl, cell]
+        p > 0 && (nzv[p] += complex(K2[2jj-1, ii], K2[2jj, ii]))
+    end
+    nzv
+end
+
+"Complex element Jacobian of `cell` into the buffers: `K2` by matrix products (returns `true`) or `Kr`, `Ki` point by point."
+@inline function element_jacobian_cplx!(buf::SplitWork, g::Group, auxd, cell::Integer)
+    if MATRIX_PRODUCTS[] && buf.Wb !== nothing
+        element_jacobian_il!(buf.K2, g, buf.xr, buf.xi, auxd, cell, buf.Wb, buf.Bb, buf.G2, buf.qb)
+        return true
+    end
+    element_jacobian_split!(buf.Kr, buf.Ki, g, buf.xr, buf.xi, auxd, cell, buf.dNb)
+    false
+end
+
 "Cells of a group on complex spaces (the method of `cells!` selected by the buffers)."
 function cells!(::Val{K}, b, A, op::KernelOperator, g::Group, x, dvals, auxd, cells, buf::SplitWork) where {K}
     if K === :res
@@ -213,8 +332,11 @@ function cells!(::Val{K}, b, A, op::KernelOperator, g::Group, x, dvals, auxd, ce
         for cell in cells
             sc = g.cellmap[cell]
             gather_split!(buf, op, x, dvals, sc)
-            element_jacobian_split!(buf.Kr, buf.Ki, g, buf.xr, buf.xi, auxd, cell, buf.dNb)
-            scatter_jacobian!(A, nzpos, join_parts!(buf.Kc, buf.Kr, buf.Ki), ndl, sc)
+            if element_jacobian_cplx!(buf, g, auxd, cell)
+                scatter_jacobian_il!(A, nzpos, buf.K2, ndl, sc)
+            else
+                scatter_jacobian!(A, nzpos, join_parts!(buf.Kc, buf.Kr, buf.Ki), ndl, sc)
+            end
         end
     end
     nothing
@@ -232,10 +354,17 @@ function uniform_jacobian!(nzv, op::KernelOperator, g::SplitGroup, x, dvals)
     ndl, Ke, nc = op.ndl, g.Ke, length(g.reps)
     for (k, r) in enumerate(g.reps)
         gather_split!(buf, op, x, dvals, g.cellmap[r])
-        element_jacobian_split!(buf.Kr, buf.Ki, g, buf.xr, buf.xi, auxd, r, buf.dNb)
-        @inbounds for jj in 1:ndl, ii in 1:ndl
-            Ke[ii+(jj-1)*ndl, k] = buf.Kr[jj, ii]
-            Ke[ii+(jj-1)*ndl, nc+k] = buf.Ki[jj, ii]
+        if element_jacobian_cplx!(buf, g, auxd, r)
+            K2 = buf.K2
+            @inbounds for jj in 1:ndl, ii in 1:ndl
+                Ke[ii+(jj-1)*ndl, k] = K2[2jj-1, ii]
+                Ke[ii+(jj-1)*ndl, nc+k] = K2[2jj, ii]
+            end
+        else
+            @inbounds for jj in 1:ndl, ii in 1:ndl
+                Ke[ii+(jj-1)*ndl, k] = buf.Kr[jj, ii]
+                Ke[ii+(jj-1)*ndl, nc+k] = buf.Ki[jj, ii]
+            end
         end
     end
     nzpos, n2 = op.pattern.nzpos, ndl^2
@@ -253,12 +382,12 @@ end
 "Bytes allocated by one element residual or Jacobian of a group on complex spaces (`allocations`)."
 function _element_allocations(kind::Symbol, op::KernelOperator, g::SplitGroup, x, dvals)
     auxd = materialize_aux(g, 1)
-    buf = SplitWork(g.tables, op.ndl)
+    buf = SplitWork(g.tables, g.smv, g.smu, g.geo.np, op.ndl, kind !== :residual)
     gather_split!(buf, op, x, dvals, g.cellmap[1])
     if kind === :residual
         element_residual_split!(buf.rer, buf.rei, g, buf.xr, buf.xi, auxd, 1)
         return @allocated element_residual_split!(buf.rer, buf.rei, g, buf.xr, buf.xi, auxd, 1)
     end
-    element_jacobian_split!(buf.Kr, buf.Ki, g, buf.xr, buf.xi, auxd, 1, buf.dNb)
-    @allocated element_jacobian_split!(buf.Kr, buf.Ki, g, buf.xr, buf.xi, auxd, 1, buf.dNb)
+    element_jacobian_cplx!(buf, g, auxd, 1)
+    @allocated element_jacobian_cplx!(buf, g, auxd, 1)
 end
