@@ -66,8 +66,8 @@ The [README](../../README.md) has the short overview.
   real product per block for the Jacobian, one pass over the points per node for the residual). The linear-map
   shortcut and the factorised Jacobian work with complex values (constants, data such as a complex wavenumber k(x)
   or the anisotropic tensor of a PML); a form that is linear over the reals only (`conj` of complex data times a
-  test function) keeps the dual numbers. The complex Jacobian costs about twice the real one (Helmholtz Q2 64²,
-  1 thread). Gridap's bilinear convention: nothing is conjugated (`conj` on a test or trial
+  test function) does not take the linear maps (factorised Jacobian or dual numbers). The complex Jacobian costs about
+  1.4 times the real one in 2D Q2 and 1.7–1.9 times in 3D Q2/Q3 (Helmholtz, 1 thread). Gridap's bilinear convention: nothing is conjugated (`conj` on a test or trial
   function has no effect), so a Helmholtz matrix is complex symmetric. The unknowns, residual and Jacobian are
   complex (`zero_initial_guess`, `allocate_residual`, `allocate_jacobian`; `sparsity_pattern(op)` stays a real
   pattern). Complex numbers in volume integrals and complex scalars multiplying integrals are parameters (`update`

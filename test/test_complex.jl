@@ -141,6 +141,17 @@ end
     c = check(resf, jacf, U, V, x; op=opf)
     @test c.res < TOL && c.jac < TOL
     @test all(a -> a.bytes == 0, allocations(opf, x))
+    # a complex constant tensor with zeros when built, full after `update` (fast path): the positions of the maps
+    # come from random values, so the new entries are not lost
+    fA(A) = ((p, q) -> ∫((A ⋅ ∇(p)) ⋅ ∇(q) - q)dΩ, (p, dp, q) -> ∫((A ⋅ ∇(dp)) ⋅ ∇(q))dΩ)
+    opA = KernelOperator(fA(TensorValue(1.0 + 1.0im, 0.0im, 0.0im, 2.0 + 0.0im))..., U, V)
+    A2 = TensorValue(1.0 + 1.0im, 0.5 - 0.2im, 0.3im, 2.0 + 0.0im)
+    c = check(fA(A2)..., U, V, x; op=update(opA, fA(A2)...))
+    @test c.res < TOL && c.jac < TOL
+    # likewise a complex integer that is 0 when built
+    fs(s) = ((p, q) -> ∫(∇(q) ⋅ ∇(p) + s * (q * p) - q)dΩ, (p, dp, q) -> ∫(∇(q) ⋅ ∇(dp) + s * (q * dp))dΩ)
+    c = check(fs(3im)..., U, V, x; op=update(KernelOperator(fs(0im)..., U, V), fs(3im)...))
+    @test c.res < TOL && c.jac < TOL
 end
 
 @testset "complex data reduced to real values in a real form equals Gridap" begin
@@ -152,6 +163,14 @@ end
     jac(u, du, v) = ∫((abs2 ∘ c) * (v * du) + (real ∘ wh) * (∇(v) ⋅ ∇(du)) - v * (imag ∘ (c * du)))h.dΩ
     cr = check(res, jac, Ur, Vr, randn(num_free_dofs(Ur)))
     @test cr.res < TOL && cr.jac < TOL
+    # integer-valued complex data in a factorisable Jacobian: the real path is kept (factorised)
+    ci = CellField(x -> 2im, h.Ω)
+    r1(u, v) = ∫(∇(v) ⋅ ∇(u) + (imag ∘ ci) * ((∇(v) ⋅ ∇(u)) * u))h.dΩ
+    j1(u, du, v) = ∫(∇(v) ⋅ ∇(du) + (imag ∘ ci) * ((∇(v) ⋅ ∇(u)) * (∇(du) ⋅ ∇(u))))h.dΩ
+    op1 = KernelOperator(r1, j1, Ur, Vr)
+    @test all(==(:factorised), jac_paths(op1))
+    c1 = check(r1, j1, Ur, Vr, randn(num_free_dofs(Ur)); op=op1)
+    @test c1.res < TOL && c1.jac < TOL
 end
 
 @testset "complex: what is not compiled yet" begin

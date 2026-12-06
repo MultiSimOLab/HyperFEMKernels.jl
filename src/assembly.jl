@@ -425,6 +425,8 @@ mutable struct KernelOperator{R,J,US,VS} <: NonlinearOperator   # mutable: passe
     const rsig::Any                        # structural signatures of the captured residual and Jacobian (`signature`; cheap `update`)
     const jsig::Any
     const dvals::AbstractVector            # Dirichlet values of each field, refilled at every assembly (`refresh_dirichlet_values!`)
+    const dspaces::Vector{Any}             # the field spaces of `U`, held by reference: a vector of spaces of one concrete
+                                           # type stores them inline, and reading one copied it at every assembly
 end
 
 "The Dirichlet values of each field of the trial space, refilled in the operator's vector (no allocation)."
@@ -432,7 +434,7 @@ function refresh_dirichlet_values!(op::KernelOperator)
     dv = op.dvals
     U = op.U
     if U isa MultiFieldFESpace
-        spaces = U.spaces
+        spaces = op.dspaces
         for i in eachindex(spaces)                     # not `enumerate`: its iterator would be boxed (abstract eltype)
             s = spaces[i]
             refresh_dirichlet(s) && (dv[i] = get_dirichlet_dof_values(s))
@@ -446,6 +448,7 @@ end
 # Gridap builds a new zero vector at every call: keep the one read at construction
 refresh_dirichlet(s) = !(s isa UnconstrainedFESpace) && num_dirichlet_dofs(s) > 0
 initial_dirichlet_values(U) = [get_dirichlet_dof_values(s) for s in field_spaces(U)]
+dirichlet_spaces(U) = Any[s for s in field_spaces(U)]
 
 "A skeleton (interior facets with a plus and a minus cell): its glue to the cells is a `SkeletonPair`."
 is_skeleton(trian::Triangulation, D::Int) = num_cell_dims(trian) == D - 1 && Geometry.get_glue(trian, Val(D)) isa Geometry.SkeletonPair
@@ -701,7 +704,7 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     fb = Fallback(Any[t for (t, _) in rfb], Any[t for (t, _) in jfb], SparseMatrixAssembler(U, V))
     pattern = Sparsity(isempty(fb.jtrians) ? block_spec(jforms, jgroups, length(fields)) : nothing)
     op = KernelOperator(res, jac, U, V, fields, loc, rgroups, jgroups, pattern, colors, nthreads, cache_aux, linear_maps, fb, skel,
-                        any(has_signs, fields), jacobian, rsig, jsig, initial_dirichlet_values(U))
+                        any(has_signs, fields), jacobian, rsig, jsig, initial_dirichlet_values(U), dirichlet_spaces(U))
     jacobian === :assembled && build_pattern!(op)
     op
 end
@@ -744,7 +747,7 @@ function gridap_operator(res, jac, U, V, why::String, assem, nthreads, cache_aux
     sig = signature(Form[], fb)
     op = KernelOperator(res, jac, U, V, FieldLayout[], 0, Any[], Any[], Sparsity(nothing), Vector{Int32}[], nthreads, cache_aux,
                         linear_maps, Fallback(Any[:all], Any[:all], assem), SkeletonData[], false, jacobian, sig, sig,
-                        initial_dirichlet_values(U))
+                        initial_dirichlet_values(U), dirichlet_spaces(U))
     jacobian === :assembled && build_pattern!(op)
     op
 end
@@ -804,7 +807,7 @@ function update(op::KernelOperator, res, jac)
         end
         bump!(:update_fast)
         return KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, rgroups, jgroups, op.pattern, op.colors, op.nthreads, op.cache_aux,
-                              op.linear_maps, op.fallback, op.skel, op.signed, op.jacobian, rsig, jsig, op.dvals)
+                              op.linear_maps, op.fallback, op.skel, op.signed, op.jacobian, rsig, jsig, op.dvals, op.dspaces)
     end
     bump!(:update_full)
     check_value_types(field_spaces(op.U), field_spaces(op.V), rforms, jforms, op.jacobian, op.signed)
@@ -824,7 +827,7 @@ function update(op::KernelOperator, res, jac)
     spec = isempty(fb.jtrians) ? block_spec(jforms, jgroups, length(op.fields)) : nothing
     pattern = same && covers(op.pattern.spec, spec) ? op.pattern : Sparsity(spec)
     newop = KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, rgroups, jgroups, pattern, op.colors, op.nthreads, op.cache_aux,
-                           op.linear_maps, fb, skel, op.signed, op.jacobian, rsig, jsig, op.dvals)
+                           op.linear_maps, fb, skel, op.signed, op.jacobian, rsig, jsig, op.dvals, op.dspaces)
     op.jacobian === :assembled && build_pattern!(newop)
     if debug_update()
         why = rsig != op.rsig ? "residual: $(signature_diff(rsig, op.rsig))" : "Jacobian: $(signature_diff(jsig, op.jsig))"

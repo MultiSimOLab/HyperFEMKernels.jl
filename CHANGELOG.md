@@ -4,8 +4,10 @@
 
 - **Linear maps, factorised Jacobians and the matrix-product residual on complex-valued spaces.** The linear-map
   shortcut and the factorised Jacobian are built with complex values (`LinearForm` and `FactorForm` with the value
-  type of the spaces; linearity checked with complex random inputs, so a form linear over the reals only keeps the
-  dual numbers); the complex residual on node-contiguous fields is a product node by node with the real and
+  type of the spaces; linearity checked with complex random inputs, so a form linear over the reals only does not take
+  the linear maps); complex constant vectors and tensors are taken with random values when the positions of the maps
+  are found, as real ones (a zero component at construction does not hide a position after `update`, also on real
+  spaces); the complex residual on node-contiguous fields is a product node by node with the real and
   imaginary coefficients accumulated together. The real path compiles the same code. Helmholtz Q2 64² with a
   complex k(x) (Mac, Julia 1.13, 1 thread), Jacobian outside the uniform path: 5.0–5.4 ms (Gridap 10.5–10.8 ms;
   unstructured copy 5.1–5.4 vs 14.1–14.6 ms; non-affine mesh 5.3–5.8 vs 9.9–10.2 ms), residual 2.3–2.5 ms (Gridap
