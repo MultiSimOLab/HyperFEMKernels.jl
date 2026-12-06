@@ -52,6 +52,13 @@ function KernelFunctional(f, U::FESpace; reduce::Symbol=:sum, nthreads::Int=Thre
     trian = get_triangulation(Us[1])
     D = num_point_dims(trian)
     ncells = num_cells(trian)
+    why = different_cells(collect(Us), length(Us))
+    if why !== nothing                              # summed entirely by Gridap (see `gridap_operator`)
+        fb = Tuple{Any,String}[(:all, why)]
+        _check_functional(Any[], fb, reduce)
+        return KernelFunctional(f, U, FieldLayout[], 0, Any[], reduce, nthreads, false, Any[:all], SkeletonData[], false,
+                                signature(Form[], fb))
+    end
     fields = FieldLayout[]
     uoff, loc = 0, 0
     for su in Us
@@ -90,6 +97,7 @@ form `fun` was built from (see `signature`) the groups are rebound (compiled cod
 buffers reused: `rebind`); otherwise they are compiled again reusing the tables and geometry.
 """
 function update(fun::KernelFunctional, f)
+    isempty(fun.fields) && return KernelFunctional(f, fun.U; reduce=fun.reduce, nthreads=fun.nthreads)   # summed by Gridap
     U = fun.U
     D = num_point_dims(get_triangulation(field_spaces(U)[1]))
     forms, fb = capture(f, probes(U, :unknown))

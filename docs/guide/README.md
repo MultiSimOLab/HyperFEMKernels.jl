@@ -69,11 +69,11 @@ The [README](../../README.md) has the short overview.
   The type of an operation or of a function of the coordinates is structure, its captured values are
   not: a closure created again with other captured values (`a -> (x -> a * x[1])`) is rebound and its
   new values are used (not with `cache_aux = true`, whose buffers are never refilled), while a function
-  of another type (another closure, another named function) compiles again. A value read inside a
-  function (`kr = Ref(2.0); sc(a) = kr[] * a; ∫(sc ∘ (v * u))dΩ`) is not a parameter: on the groups
-  that take the linear maps it is read when the operator is built or updated, so after `kr[] = 7.0` call
-  `update(op, res, jac)` (Gridap reads it at every assembly). Write such values as numbers in the form
-  when they change between assemblies.
+  of another type (another closure, another named function) compiles again. After changing a value the
+  form uses — a number written in it, or a value read inside one of its functions
+  (`kr = Ref(2.0); sc(a) = kr[] * a; ∫(sc ∘ (v * u))dΩ`, then `kr[] = 7.0`) — call `update(op, res, jac)`:
+  until then the compiled operator may keep the previous value (the linear maps evaluate their coefficients
+  when the operator is built or updated), while Gridap reads it at every assembly.
 - **Matrix-free Jacobian.** `MatrixFreeJacobian` applies `J(x)·dx` without assembling, with sum
   factorisation on quadrilaterals and hexahedra; `KernelOperator(…; jacobian = :matrixfree)` hands
   it to a Newton solver and `MatrixFreeSolver` (Krylov.jl) solves the tangent systems on it, with
@@ -314,9 +314,10 @@ update_state!(KernelUpdater(upd), A, F ∘ ∇(uh)', F ∘ ∇(uh⁻)')   # same
 - Second derivatives of Lagrangian fields in cell, boundary and skeleton integrals and in the matrix-free
   Jacobian (dense weights; sum factorisation is used for the fields without Hessian terms). `∇∇` of
   Raviart–Thomas fields goes to the Gridap fallback; third derivatives too.
-- Multi-field spaces whose fields are all defined on the same cells. A field whose space lives on a
-  sub-triangulation (e.g. a potential only in the solid) sends the whole form to the Gridap fallback, with a
-  warning (issue #85). Integrals on subdomains of fields defined on the whole mesh are compiled.
+- Multi-field spaces whose fields are all defined on the same cells, in the same order. A field whose space
+  lives on other cells (e.g. a potential only in the solid) sends the whole form, or the whole `KernelFunctional`,
+  to the Gridap fallback, with a warning (issue #85). Integrals on subdomains of fields defined on the whole mesh
+  are compiled.
 - p-multigrid for single-field problems; multi-field (u, φ) saddle points need a block smoother and
   are not covered yet (use `LaggedAssembled` with HyperFEM's block preconditioners).
 - Shared-memory parallelism (threads). Distributed runs with GridapDistributed and GPU execution

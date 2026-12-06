@@ -117,7 +117,25 @@ end
     c = check(mk(0.1)..., X, Y, x; op)
     @test c.res < TOL && c.jac < TOL
     op2 = fallback_op(update, op, mk(0.3)...)
-    @test op2.pattern === op.pattern
     c2 = check(mk(0.3)..., X, Y, x; op=op2)
     @test c2.res < TOL && c2.jac < TOL
+    opm = fallback_op((a...) -> KernelOperator(a...; jacobian=:matrixfree), mk(0.1)..., X, Y)
+    mf = MatrixFreeJacobian(opm); prepare!(mf, x); dx = randn(length(x))
+    @test reldiff(mf * dx, Algebra.jacobian(op, x) * dx) < TOL
+    # as many cells as the first field, but other cells or the same cells in another order: also detected (they gave a
+    # wrong matrix without warning before)
+    for (c1, c2, cc) in ((1:30, 10:39, 10:30), (1:48, reverse(1:48), 1:48))
+        Ωa = Triangulation(model, collect(c1)); Ωb = Triangulation(model, collect(c2)); dΩc = Measure(Triangulation(model, collect(cc)), 4)
+        W1 = TestFESpace(Ωa, ReferenceFE(lagrangian, Float64, 1)); W2 = TestFESpace(Ωb, ReferenceFE(lagrangian, Float64, 1))
+        Xc = MultiFieldFESpace([TrialFESpace(W1), TrialFESpace(W2)]); Yc = MultiFieldFESpace([W1, W2])
+        rc((u, p), (v, q)) = ∫(u * v + q * u + v * p + 2.0 * (q * p) - v)dΩc
+        jc(_, (du, dp), (v, q)) = ∫(du * v + q * du + v * dp + 2.0 * (q * dp))dΩc
+        opc = fallback_op(KernelOperator, rc, jc, Xc, Yc)
+        xc = randx(Xc)
+        cc_ = check(rc, jc, Xc, Yc, xc; op=opc)
+        @test cc_.res < TOL && cc_.jac < TOL
+        fc(xh) = ∫(xh[1] * xh[2])dΩc                # a KernelFunctional on the same space: summed by Gridap
+        J = fallback_op(KernelFunctional, fc, Xc)
+        @test J(xc) ≈ sum(fc(FEFunction(Xc, xc))) rtol = TOL
+    end
 end
