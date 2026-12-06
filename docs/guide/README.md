@@ -71,7 +71,8 @@ The [README](../../README.md) has the short overview.
   with another frequency reuses the compiled code); a number inside a boundary integral reaches the kernels as data
   per face (Gridap evaluates it, a few hundred bytes per assembly, also on real spaces): write `c * ∫(…)dΓ`. Real
   spaces accept complex data reduced to real values inside the integrand (`abs2 ∘ c`, `real ∘ wh`); a complex
-  integrand on real spaces is a clear error. Not yet for complex spaces: the linear maps and factorised Jacobians
+  integrand on real spaces is a clear error when its type can be inferred (a user function whose result type
+  depends on the values fails at assembly instead, as on real spaces before). Not yet for complex spaces: the linear maps and factorised Jacobians
   (phase C3), the matrix-free Jacobian, `KernelFunctional` and H(div) fields wherever they are compiled (clear
   errors), skeleton integrals (Gridap fallback).
 - **Cheap updates.** Numbers in the weak form (load factors, time steps, material parameters) are

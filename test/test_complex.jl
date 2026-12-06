@@ -110,6 +110,7 @@ end
     x = randn(ComplexF64, num_free_dofs(h.U))
     @test_throws ArgumentError residual!(zeros(length(x)), op, x)                 # a real residual vector
     @test_throws ArgumentError residual!(Algebra.allocate_residual(op, x), op, real(x))   # a real unknown
+    @test_throws ArgumentError allocations(op, real(x))
     @test_throws ArgumentError KernelFunctional(u -> ∫(abs2 ∘ u)h.dΩ, h.U)
     mt = simplexify(CartesianDiscreteModel((0, 1, 0, 1), (2, 2))); dq = Measure(Triangulation(mt), 2)
     Vq = TestFESpace(mt, ReferenceFE(raviart_thomas, Float64, 0); conformity=:Hdiv, vector_type=Vector{ComplexF64})

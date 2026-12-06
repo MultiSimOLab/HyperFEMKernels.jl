@@ -26,6 +26,9 @@ not allocate (requirement for GPU execution); a nonzero value points to the poin
 of the weak form (e.g. a constitutive law that builds dense matrices).
 """
 function allocations(op::KernelOperator, x::AbstractVector)
+    value_type(op) === Float64 || eltype(x) <: Complex ||
+        throw(ArgumentError("HyperFEMKernels: the unknowns of an operator on complex FE spaces are complex: use " *
+                            "`zero_initial_guess(op)` or a `Vector{ComplexF64}`"))
     dvals = refresh_dirichlet_values!(op)
     out = NamedTuple{(:kind, :group, :bytes),Tuple{Symbol,Int,Int}}[]
     for (kind, groups) in ((:residual, op.rgroups), (:jacobian, op.jgroups)), (i, g) in enumerate(groups)
