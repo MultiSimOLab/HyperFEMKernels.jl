@@ -1,0 +1,393 @@
+# Complex-valued FE spaces (`vector_type = Vector{ComplexF64}`, real shape functions).
+#
+# The assembly splits real and imaginary parts and reuses the real element kernels untouched: the unknown,
+# the residual coefficients and the tangent are complex, the tables (shape functions, geometry) are real, and
+# every kernel is linear in the coefficients, so the complex result is the real kernel applied to each part.
+# The integrand is evaluated once per point with complex field values and real dual slots; the residual
+# coefficients and the tangent are the partials of its real and imaginary parts (exact: the integrand is
+# linear over ℝ in each slot, whatever it does with the unknown). This is Gridap's bilinear convention:
+# nothing is conjugated, and `conj` on a test or trial function has no effect (the shape functions are real).
+# The real path is not touched: complex groups have their own buffers (`SplitWork`), and the methods below
+# are selected by that type.
+
+"Value type of the free values of a space or of the fields of a multi-field space: `Float64` or `ComplexF64`."
+function space_value_type(spaces)
+    Ts = unique(eltype(get_vector_type(s)) for s in spaces)
+    length(Ts) == 1 || error("HyperFEMKernels: the FE spaces of the fields have different value types ($(join(Ts, ", ")))")
+    T = Ts[1]
+    T === Float64 || T === ComplexF64 ||
+        error("HyperFEMKernels: FE spaces with values of type $T are not supported (Float64 or ComplexF64)")
+    T
+end
+
+"Value type of the unknowns of `op` (`Float64` or `ComplexF64`)."
+value_type(op::KernelOperator) = eltype(get_vector_type(op.U))
+
+is_complex_type(::Type{T}) where {T} = T !== Union{} && (T <: Complex || (T <: MultiValue && eltype(T) <: Complex))
+
+"""
+Value type of a node of the integrand, inferred from the types of its leaves, constants and data (`Any` when it
+cannot be inferred). With real spaces the test and trial functions are real, so a complex root means that the
+integrand itself is complex; complex data reduced to real values inside it (`abs2 ∘ c`, `real ∘ wh`) is not.
+"""
+node_type(n::Leaf) = n.T
+node_type(n::Const) = typeof(n.value)
+node_type(n::Aux) = eltype(eltype(n.array))
+node_type(n::Op) = Base.promote_op(n.f, map(node_type, n.args)...)
+node_type(::Node) = Any
+has_complex_output(forms::Vector{Form}) = any(f -> any(t -> is_complex_type(node_type(t.expr)), f.terms), forms)
+
+"""
+Checks the value types of an operator before compiling it: the same type in every trial and test space; a complex
+integrand needs complex spaces (complex data reduced to real values inside a real integrand is fine); with complex spaces, no matrix-free Jacobian and no H(div)
+fields yet.
+"""
+function check_value_types(Us, Vs, rforms, jforms, jacobian::Symbol, signed::Bool)
+    Tv = space_value_type(vcat(collect(Us), collect(Vs)))
+    if Tv === Float64
+        (has_complex_output(rforms) || has_complex_output(jforms)) &&
+            error("HyperFEMKernels: the integrand of the weak form is complex: use FE spaces with complex values " *
+                  "(`TestFESpace(...; vector_type = Vector{ComplexF64})`)")
+    else
+        jacobian === :matrixfree && throw(ArgumentError("HyperFEMKernels: the matrix-free Jacobian does not support " *
+                                                        "complex-valued spaces yet: use `jacobian = :assembled`"))
+        signed && error("HyperFEMKernels: H(div) fields (dof signs) with complex values are not supported yet")
+    end
+    Tv
+end
+
+"Refuses vectors and matrices of a value type that does not match the operator's (a complex `x` for a real operator, a real `x`, `b` or `A` for a complex one)."
+@inline function check_assembly_types(op::KernelOperator, out, x)
+    Tv = value_type(op)
+    if Tv === Float64
+        eltype(x) <: Complex && throw(ArgumentError("HyperFEMKernels: complex values for an operator on real FE spaces"))
+    else
+        eltype(x) <: Complex || throw(ArgumentError("HyperFEMKernels: the unknowns of an operator on complex FE spaces are " *
+                                                    "complex: use `zero_initial_guess(op)` or a `Vector{ComplexF64}`"))
+        eltype(out) <: Complex || throw(ArgumentError("HyperFEMKernels: the residual and the Jacobian of an operator on " *
+                                                      "complex FE spaces are complex: allocate them with `allocate_residual`/`allocate_jacobian`"))
+    end
+    nothing
+end
+
+# ---------------------------------------------------------------------------------------------
+# Real dual slots, complex output
+
+struct CplxTestTag end
+struct CplxTrialTag end
+# the trial slots are the inner duals of the tangent; a user function that differentiates internally with
+# ForwardDiff nests its own tags inside both (ForwardDiff's order: inner ≺ outer)
+ForwardDiff.:≺(::Type{CplxTrialTag}, ::Type{CplxTestTag}) = true
+ForwardDiff.:≺(::Type{CplxTestTag}, ::Type{CplxTrialTag}) = false
+ForwardDiff.:≺(::Type{CplxTestTag}, ::Type{<:ForwardDiff.Tag}) = true
+ForwardDiff.:≺(::Type{<:ForwardDiff.Tag}, ::Type{CplxTestTag}) = false
+ForwardDiff.:≺(::Type{CplxTrialTag}, ::Type{<:ForwardDiff.Tag}) = true
+ForwardDiff.:≺(::Type{<:ForwardDiff.Tag}, ::Type{CplxTrialTag}) = false
+
+@inline _re(x::Complex) = real(x)
+@inline _re(x::Real) = x
+@inline _im(x::Complex) = imag(x)
+@inline _im(x::Real) = zero(x)
+
+"Unit dual numbers of the `N` slots with tag `TAG`."
+@generated function slot_seeds(::Val{N}, ::Type{TAG}) where {N,TAG}
+    DT = ForwardDiff.Dual{TAG,Float64,N}
+    comps = [:($DT(0.0, ForwardDiff.Partials{$N,Float64}($(ntuple(j -> j == i ? 1.0 : 0.0, N))))) for i in 1:N]
+    :(SVector{$N,$DT}(($(comps...),)))
+end
+"Test slots of the tangent: unit duals whose values are trial duals (zero)."
+@generated function nested_slot_seeds(::Val{NV}, ::Val{NU}) where {NV,NU}
+    In = ForwardDiff.Dual{CplxTrialTag,Float64,NU}
+    DT = ForwardDiff.Dual{CplxTestTag,In,NV}
+    comps = [:($DT(zero($In), ForwardDiff.Partials{$NV,$In}(($([j == i ? :(one($In)) : :(zero($In)) for j in 1:NV]...),))))
+             for i in 1:NV]
+    :(SVector{$NV,$DT}(($(comps...),)))
+end
+
+"Residual coefficients at a point: real and imaginary parts of ∂(integrand)/∂(test slot)."
+@inline function slot_gradient(pf, FV, Aq, ::Val{N}) where {N}
+    y = pf.core(pf.ops, pf.coefs, FV, Aq, slot_seeds(Val(N), CplxTestTag), EMPTY_SLOTS)
+    (SVector{N,Float64}(ForwardDiff.partials(_re(y)).values), SVector{N,Float64}(ForwardDiff.partials(_im(y)).values))
+end
+
+"Tangent at a point: real and imaginary parts of ∂²(integrand)/∂(test slot)∂(trial slot), `T[test, trial]`."
+@inline function slot_tangent(pf, FV, Aq, ::Val{NV}, ::Val{NU}) where {NV,NU}
+    y = pf.core(pf.ops, pf.coefs, FV, Aq, nested_slot_seeds(Val(NV), Val(NU)), slot_seeds(Val(NU), CplxTrialTag))
+    yr, yi = _re(y), _im(y)
+    part(z, m) = ForwardDiff.partials(ForwardDiff.partials(z, (m - 1) % NV + 1), (m - 1) ÷ NV + 1)
+    (SMatrix{NV,NU,Float64,NV * NU}(ntuple(m -> part(yr, m), Val(NV * NU))),
+     SMatrix{NV,NU,Float64,NV * NU}(ntuple(m -> part(yi, m), Val(NV * NU))))
+end
+
+@inline cplx(a::Real, b::Real) = complex(a, b)
+@inline cplx(a::V, b::V) where {V<:MultiValue} = Gridap.TensorValues.change_eltype(V, ComplexF64)(map(complex, a.data, b.data))
+@inline cplx(::Nothing, ::Nothing) = nothing
+"Complex field values at a point from those of the real and imaginary parts of the local values."
+@inline cplx_values(FVr, FVi) = map((fr, fi) -> map(cplx, fr, fi), FVr, FVi)
+
+# ---------------------------------------------------------------------------------------------
+# Buffers and element functions
+
+"""
+Element buffers of a group on complex spaces (one set per task): local values and their parts, element vectors and
+matrices by part, and for the Jacobian by matrix products (node-contiguous fields) the weights, the test weights `Bb`
+and the trial blocks `G2` with real and imaginary parts interleaved by rows, and the element matrix `K2` (transposed:
+rows `2j-1`, `2j` are the real and imaginary parts of trial dof `j`, the memory of a complex `ndl × ndl` matrix).
+"""
+struct SplitWork{W,WB,BB,GB}
+    xl::Vector{ComplexF64}
+    xr::Vector{Float64}
+    xi::Vector{Float64}
+    rer::Vector{Float64}
+    rei::Vector{Float64}
+    rec::Vector{ComplexF64}
+    Kr::Matrix{Float64}
+    Ki::Matrix{Float64}
+    Kc::Matrix{ComplexF64}
+    dNb::W
+    Wb::WB
+    Bb::BB
+    G2::GB
+    K2::Matrix{Float64}
+    qb::Int
+end
+function SplitWork(tables, smv, smu, np::Int, ndl::Int, products::Bool)
+    products &= all(t -> t isa AbstractFieldTable{<:Any,<:Any,<:Any,<:Any,true}, tables)
+    Wb, Bb, G2 = if products
+        W, B, G = mm_buffers(tables, smv, smu, np)
+        (W, B, map(Gf -> map(Gk -> zeros(2size(Gk, 1), size(Gk, 2), size(Gk, 3), size(Gk, 4)), Gf), G))
+    else
+        (nothing, nothing, nothing)
+    end
+    SplitWork(zeros(ComplexF64, ndl), zeros(ndl), zeros(ndl), zeros(ndl), zeros(ndl), zeros(ComplexF64, ndl),
+              zeros(ndl, ndl), zeros(ndl, ndl), zeros(ComplexF64, ndl, ndl), map(t -> zeros(t.nn, wcols(t)), tables),
+              Wb, Bb, G2, zeros(products ? 2ndl : 0, products ? ndl : 0), point_block(np))
+end
+
+group_work(tables, smv, smu, np::Int, ndl::Int, ::Type{Float64}) = group_work(tables, smv, smu, np, ndl)
+group_work(tables, smv, smu, np::Int, ndl::Int, ::Type{ComplexF64}) =
+    GroupWork(SplitWork(tables, smv, smu, np, ndl, false), SplitWork(tables, smv, smu, np, ndl, true))
+
+"Local values of `cell` (complex) and their real and imaginary parts."
+@inline function gather_split!(buf::SplitWork, op::KernelOperator, x, dvals, cell::Integer)
+    gather_cell!(buf.xl, op.fields, x, dvals, cell)
+    xl, xr, xi = buf.xl, buf.xr, buf.xi
+    @inbounds @simd for i in eachindex(xl)
+        xr[i] = real(xl[i])
+        xi[i] = imag(xl[i])
+    end
+    buf
+end
+
+"Element residual of `cell` by parts (`rer`, `rei`), with the real kernels."
+function element_residual_split!(rer, rei, g::Group{NSV,NSU}, xr, xi, auxd, cell::Integer) where {NSV,NSU}
+    fill!(rer, 0.0)
+    fill!(rei, 0.0)
+    tables, locs, pf = g.tables, g.locs, g.pf
+    hu = hess_use(g)
+    cg = cell_geometry(g.geo, cell)
+    for q in 1:g.geo.np
+        dV, iJt, Jt = point_geometry(g.geo, cg, q, cell)
+        Φ = point_curvature(g.geo, cg, q, cell, hu)
+        FV = cplx_values(field_values(tables, locs, g.use, xr, q, iJt, Jt, Φ), field_values(tables, locs, g.use, xi, q, iJt, Jt, Φ))
+        Aq = map(a -> @inbounds(a[q, cell]), auxd)
+        Rr, Ri = slot_gradient(pf, FV, Aq, Val(NSV))
+        map((t, l, sm) -> contract_residual!(rer, t, l, sm, Rr, q, iJt, Jt, Φ, dV), tables, locs, g.smv)
+        map((t, l, sm) -> contract_residual!(rei, t, l, sm, Ri, q, iJt, Jt, Φ, dV), tables, locs, g.smv)
+    end
+    nothing
+end
+
+"Element Jacobian of `cell` by parts (`Kr`, `Ki`, transposed: `K[trial, test]`), with the real kernels."
+function element_jacobian_split!(Kr, Ki, g::Group{NSV,NSU}, xr, xi, auxd, cell::Integer, dNb) where {NSV,NSU}
+    fill!(Kr, 0.0)
+    fill!(Ki, 0.0)
+    tables, locs, pf = g.tables, g.locs, g.pf
+    hu = hess_use(g)
+    cg = cell_geometry(g.geo, cell)
+    for q in 1:g.geo.np
+        dV, iJt, Jt = point_geometry(g.geo, cg, q, cell)
+        Φ = point_curvature(g.geo, cg, q, cell, hu)
+        map((t, W, sv, su) -> point_weights!(W, t, q, iJt, Jt, Φ, hess_weights(sv, su)), tables, dNb, g.smv, g.smu)
+        FV = cplx_values(field_values(tables, locs, g.use, xr, q, iJt, Jt, Φ), field_values(tables, locs, g.use, xi, q, iJt, Jt, Φ))
+        Aq = map(a -> @inbounds(a[q, cell]), auxd)
+        Tr, Ti = slot_tangent(pf, FV, Aq, Val(NSV), Val(NSU))
+        map((tf, lf, smf, bf) -> map((tg, lg, smg, bg) -> contract_jacobian!(Kr, tf, lf, smf, bf, tg, lg, smg, bg, Tr, dV),
+                                     tables, locs, g.smu, dNb), tables, locs, g.smv, dNb)
+        map((tf, lf, smf, bf) -> map((tg, lg, smg, bg) -> contract_jacobian!(Ki, tf, lf, smf, bf, tg, lg, smg, bg, Ti, dV),
+                                     tables, locs, g.smu, dNb), tables, locs, g.smv, dNb)
+    end
+    nothing
+end
+
+@inline function join_parts!(c::AbstractArray{ComplexF64}, r::AbstractArray{Float64}, i::AbstractArray{Float64})
+    @inbounds @simd for k in eachindex(c)
+        c[k] = complex(r[k], i[k])
+    end
+    c
+end
+
+"""
+`G2[2m-1, r, k, c]`, `G2[2m, r, k, c]`: real and imaginary parts of the trial block of point `q` (`store_trial_block!`
+with the two parts of the tangent). The product of the complex block by the real test weights is then the real
+product with twice the rows.
+"""
+@inline function store_trial_block_il!(G2, spf::SlotSpec{NCf,LVf}, spg::SlotSpec{NCg,LVg}, Wg, Tr, Ti, q::Int, dV,
+                                       NNg::Int) where {NCf,LVf,NCg,LVg}
+    (LVf == 0 || LVg == 0) && return G2
+    colsg = ntuple(ll -> wcol(spg, ll), Val(LVg))
+    @inbounds for c in 1:NCf, k in 1:NCg, jj in 1:LVf
+        zr = ntuple(ll -> dV * Tr[spf.sm[c, jj], spg.sm[k, ll]], Val(LVg))
+        zi = ntuple(ll -> dV * Ti[spf.sm[c, jj], spg.sm[k, ll]], Val(LVg))
+        r = (q - 1) * LVf + jj
+        @simd for m in 1:NNg
+            ar = 0.0
+            ai = 0.0
+            for ll in 1:LVg
+                w = Wg[m, colsg[ll]]
+                ar += zr[ll] * w
+                ai += zi[ll] * w
+            end
+            G2[2m-1, r, k, c] = ar
+            G2[2m, r, k, c] = ai
+        end
+    end
+    G2
+end
+
+"Products of one block (f, g) into `K2` (rows of trial dof `j`: `2j-1`, `2j`), with the real `gemm_add!`."
+@inline function block_products_il!(K2, tf::AbstractFieldTable{D,Tf,NNf,NCf,true}, locf::Int, spf::SlotSpec{NCf,LVf}, B,
+                                    tg::AbstractFieldTable{D,Tg,NNg,NCg,true}, locg::Int, spg::SlotSpec{NCg,LVg}, G2,
+                                    np::Int) where {D,Tf,NNf,NCf,LVf,Tg,NNg,NCg,LVg}
+    (LVf == 0 || LVg == 0) && return K2
+    R = np * LVf
+    for c in 1:NCf, k in 1:NCg
+        gemm_add!(K2, 2 * (locg + tg.ldof[1, k] - 1), locf + tf.ldof[1, c] - 1, G2, k, c, B, 2NNg, NNf, R)
+    end
+    K2
+end
+
+"""
+Element Jacobian of `cell` on complex spaces as matrix products (node-contiguous fields): one real product per block
+with the real and imaginary parts interleaved (`K2`, see `SplitWork`); the points in blocks of `qb` as in
+`element_jacobian_mm!`.
+"""
+function element_jacobian_il!(K2, g::Group{NSV,NSU}, xr, xi, auxd, cell::Integer, Wb, Bb, G2, qb::Int) where {NSV,NSU}
+    fill!(K2, 0.0)
+    tables, locs, pf = g.tables, g.locs, g.pf
+    np = g.geo.np
+    hu = hess_use(g)
+    cg = cell_geometry(g.geo, cell)
+    for q0 in 1:qb:np
+        nq = min(qb, np - q0 + 1)
+        for ql in 1:nq
+            q = q0 + ql - 1
+            dV, iJt, Jt = point_geometry(g.geo, cg, q, cell)
+            Φ = point_curvature(g.geo, cg, q, cell, hu)
+            map((t, W, sv, su) -> point_weights!(W, t, q, iJt, Jt, Φ, hess_weights(sv, su)), tables, Wb, g.smv, g.smu)
+            FV = cplx_values(field_values(tables, locs, g.use, xr, q, iJt, Jt, Φ), field_values(tables, locs, g.use, xi, q, iJt, Jt, Φ))
+            Aq = map(a -> @inbounds(a[q, cell]), auxd)
+            Tr, Ti = slot_tangent(pf, FV, Aq, Val(NSV), Val(NSU))
+            map((t, sm, W, B) -> store_test_weights!(B, sm, W, ql, t.nn), tables, g.smv, Wb, Bb)
+            map((smf, Gf) -> map((tg, smg, Wg, G) -> store_trial_block_il!(G, smf, smg, Wg, Tr, Ti, ql, dV, tg.nn),
+                                 tables, g.smu, Wb, Gf), g.smv, G2)
+        end
+        map((tf, lf, smf, B, Gf) -> map((tg, lg, smg, G) -> block_products_il!(K2, tf, lf, smf, B, tg, lg, smg, G, nq),
+                                        tables, locs, g.smu, Gf), tables, locs, g.smv, Bb, G2)
+    end
+    K2
+end
+
+"Add an interleaved element Jacobian (`K2`) to the nonzeros of the global matrix."
+@inline function scatter_jacobian_il!(nzv, nzpos::Matrix{Int32}, K2, ndl::Int, cell::Integer)
+    @inbounds for jj in 1:ndl, ii in 1:ndl
+        p = nzpos[ii+(jj-1)*ndl, cell]
+        p > 0 && (nzv[p] += complex(K2[2jj-1, ii], K2[2jj, ii]))
+    end
+    nzv
+end
+
+"Complex element Jacobian of `cell` into the buffers: `K2` by matrix products (returns `true`) or `Kr`, `Ki` point by point."
+@inline function element_jacobian_cplx!(buf::SplitWork, g::Group, auxd, cell::Integer)
+    if MATRIX_PRODUCTS[] && buf.Wb !== nothing
+        element_jacobian_il!(buf.K2, g, buf.xr, buf.xi, auxd, cell, buf.Wb, buf.Bb, buf.G2, buf.qb)
+        return true
+    end
+    element_jacobian_split!(buf.Kr, buf.Ki, g, buf.xr, buf.xi, auxd, cell, buf.dNb)
+    false
+end
+
+"Cells of a group on complex spaces (the method of `cells!` selected by the buffers)."
+function cells!(::Val{K}, b, A, op::KernelOperator, g::Group, x, dvals, auxd, cells, buf::SplitWork) where {K}
+    if K === :res
+        for cell in cells
+            sc = g.cellmap[cell]
+            gather_split!(buf, op, x, dvals, sc)
+            element_residual_split!(buf.rer, buf.rei, g, buf.xr, buf.xi, auxd, cell)
+            scatter_residual!(b, op.fields, join_parts!(buf.rec, buf.rer, buf.rei), sc)
+        end
+    else
+        K === :jac || error("HyperFEMKernels: block-diagonal assembly of complex-valued spaces is not supported yet")
+        nzpos, ndl = op.pattern.nzpos, op.ndl
+        for cell in cells
+            sc = g.cellmap[cell]
+            gather_split!(buf, op, x, dvals, sc)
+            if element_jacobian_cplx!(buf, g, auxd, cell)
+                scatter_jacobian_il!(A, nzpos, buf.K2, ndl, sc)
+            else
+                scatter_jacobian!(A, nzpos, join_parts!(buf.Kc, buf.Kr, buf.Ki), ndl, sc)
+            end
+        end
+    end
+    nothing
+end
+
+const SplitGroup = Group{<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:GroupWork{<:SplitWork,<:SplitWork}}
+
+"""
+Uniform Jacobian group on complex spaces: the element matrix of each class by parts, stored in `g.Ke` (real parts in
+the first columns, imaginary parts in the next ones), and the complex sum at the positions of every cell.
+"""
+function uniform_jacobian!(nzv, op::KernelOperator, g::SplitGroup, x, dvals)
+    auxd = aux_data(op, g)
+    buf = task_buffers(g, Val(:jac), op, 1)
+    ndl, Ke, nc = op.ndl, g.Ke, length(g.reps)
+    for (k, r) in enumerate(g.reps)
+        gather_split!(buf, op, x, dvals, g.cellmap[r])
+        if element_jacobian_cplx!(buf, g, auxd, r)
+            K2 = buf.K2
+            @inbounds for jj in 1:ndl, ii in 1:ndl
+                Ke[ii+(jj-1)*ndl, k] = K2[2jj-1, ii]
+                Ke[ii+(jj-1)*ndl, nc+k] = K2[2jj, ii]
+            end
+        else
+            @inbounds for jj in 1:ndl, ii in 1:ndl
+                Ke[ii+(jj-1)*ndl, k] = buf.Kr[jj, ii]
+                Ke[ii+(jj-1)*ndl, nc+k] = buf.Ki[jj, ii]
+            end
+        end
+    end
+    nzpos, n2 = op.pattern.nzpos, ndl^2
+    class, cells, cellmap = g.class, g.ucells, g.cellmap
+    @inbounds for i in eachindex(cells)
+        k, sc = class[i], cellmap[cells[i]]
+        for e in 1:n2
+            p = nzpos[e, sc]
+            p > 0 && (nzv[p] += complex(Ke[e, k], Ke[e, nc+k]))
+        end
+    end
+    nothing
+end
+
+"Bytes allocated by one element residual or Jacobian of a group on complex spaces (`allocations`)."
+function _element_allocations(kind::Symbol, op::KernelOperator, g::SplitGroup, x, dvals)
+    auxd = materialize_aux(g, 1)
+    buf = SplitWork(g.tables, g.smv, g.smu, g.geo.np, op.ndl, kind !== :residual)
+    gather_split!(buf, op, x, dvals, g.cellmap[1])
+    if kind === :residual
+        element_residual_split!(buf.rer, buf.rei, g, buf.xr, buf.xi, auxd, 1)
+        return @allocated element_residual_split!(buf.rer, buf.rei, g, buf.xr, buf.xi, auxd, 1)
+    end
+    element_jacobian_cplx!(buf, g, auxd, 1)
+    @allocated element_jacobian_cplx!(buf, g, auxd, 1)
+end

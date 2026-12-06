@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Complex-valued FE spaces.** `KernelOperator` assembles spaces with real shape functions and complex values
+  (`vector_type = Vector{ComplexF64}`): the integrand is evaluated once per point in complex arithmetic with real dual
+  slots, and the real and imaginary parts of the residual coefficients and of the tangent are contracted with the real
+  element kernels, which are not changed (the real path compiles the same code). The Jacobian on node-contiguous
+  fields is a matrix product with the real and imaginary parts interleaved by rows (one real product per block).
+  Gridap's bilinear convention. Complex numbers in volume integrals and complex scalars multiplying integrals are
+  parameters (`update` with another wavenumber takes the fast path). The uniform Jacobian groups (one element matrix
+  per cell shape) work with complex values. Real spaces keep accepting complex data reduced to real values inside the
+  integrand; a complex integrand on real spaces, a real unknown for a complex operator and a real `b` or `A` are clear
+  errors. Helmholtz Q2 64² (Mac, Julia 1.13, 1 thread), Jacobian outside the uniform path: 7.7–8.3 ms with k(x) on
+  the Cartesian mesh (Gridap 10.5–10.7 ms), 7.7–8.3 ms on its unstructured copy (Gridap 14.0–14.2 ms), 8.2–8.8 ms on
+  a non-affine mesh (Gridap 9.9–10.0 ms); on the uniform path 0.22 ms (Gridap 1.2 ms). Not yet for complex spaces: linear maps and factorised Jacobians, the
+  matrix-free Jacobian, `KernelFunctional`, H(div) fields (clear errors) and skeleton integrals (Gridap fallback).
 - **One element matrix per cell shape.** When the cells of a Jacobian group are translates of at most 8 shapes
   (detected once from the node coordinates, with the round-off tolerance of the affine-cell detection) and the
   integrand reads only test and trial functions and numbers (no unknown, no data that changes from cell to cell),

@@ -152,14 +152,16 @@ function Group(terms::Vector{Term}, trian::Triangulation, Uspaces, locs, D::Int,
     aux = Tuple(engine_aux(a.array, geo, () -> group_columns(colors), eachindex(cellmap)) for a in pf.aux)
     AUX = Tuple{(Matrix{eltype(eltype(a))} for a in aux)...}
     NF = length(tables)
-    lin = linear_maps ? LinearForm(terms, pf, tables, aux, pf.trial.nslots == 0 ? :res : :jac) : nothing
-    if lin === nothing && linear_maps && pf.trial.nslots > 0 && FACTORISE[]     # Jacobian not linear in its inputs
+    Tv = space_value_type(Uspaces)
+    lm = linear_maps && Tv === Float64   # linear maps and factorised Jacobians: real spaces only (complex: phase C3)
+    lin = lm ? LinearForm(terms, pf, tables, aux, pf.trial.nslots == 0 ? :res : :jac) : nothing
+    if lin === nothing && lm && pf.trial.nslots > 0 && FACTORISE[]     # Jacobian not linear in its inputs
         lin = FactorForm(terms, pf, tables, aux)
     end
     ndl = locs[end] + ndofs(tables[end])
-    work = group_work(tables, smv, smu, geo.np, ndl)
+    work = group_work(tables, smv, smu, geo.np, ndl, Tv)
     ucells, class, reps = uniform_classes(pf, terms, geo, colors)
-    Ke = zeros(isempty(reps) ? 0 : ndl^2, length(reps))
+    Ke = zeros(isempty(reps) ? 0 : ndl^2, (Tv === Float64 ? 1 : 2) * length(reps))   # complex: real parts, then imaginary parts
     Group{pf.test.nslots,pf.trial.nslots,typeof(pf),typeof(tables),AUX,typeof(smv),typeof(smu),D,NF,typeof(lin),typeof(geo.Jf),typeof(use),typeof(rb),typeof(work)}(
         pf, lin, NTuple{NF,Int}(locs), tables, use, rb, geo, aux, smv, smu, trian, collect(xq), Ref{Any}(nothing), cellmap, colors,
         objectid(terms[1].weights), work, ucells, class, reps, Ke)
@@ -381,6 +383,12 @@ and refilled in place at every assembly. With `cache_aux = true` it is evaluated
 operator (the buffers are not refilled, also after `update`). Only safe when that data does not change
 while the operator is used (e.g. it must not be built from the FE function that holds the current
 Newton iterate).
+
+Complex-valued spaces (real shape functions, `vector_type = Vector{ComplexF64}`) are assembled with the same element
+kernels on the real and imaginary parts (`complex.jl`; Gridap's bilinear convention, nothing conjugated):
+`zero_initial_guess`, `allocate_residual` and `allocate_jacobian` return complex arrays (`sparsity_pattern(op)` stays
+real). Not yet for them: linear maps and factorised Jacobians, `jacobian = :matrixfree`, H(div) fields; skeleton
+integrals go to the Gridap fallback.
 
 `jacobian = :assembled` (default): `allocate_jacobian` returns the sparse matrix and `jacobian!`
 assembles it. `jacobian = :matrixfree`: `allocate_jacobian` returns a [`MatrixFreeJacobian`](@ref)
@@ -646,7 +654,7 @@ end
 "Sparsity pattern of the Gridap-assembled part of the Jacobian (nothing when there is none)."
 function fallback_pattern(fb::Fallback, U, V, jac)
     isempty(fb.jtrians) && return nothing
-    x = zeros(sum(num_free_dofs, field_spaces(U)))
+    x = zeros(eltype(get_vector_type(U)), sum(num_free_dofs, field_spaces(U)))
     dc = restrict(jac(FEFunction(U, x), get_trial_fe_basis(U), get_fe_basis(V)), fb.jtrians)
     allocate_matrix(fb.assem, collect_cell_matrix(U, V, dc))
 end
@@ -684,6 +692,7 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     end
     rforms, rfb = capture(res, probes(U, :unknown), probes(V, :test))
     jforms, jfb = capture(jac, probes(U, :unknown), probes(U, :trial), probes(V, :test))
+    check_value_types(Us, Vs, rforms, jforms, jacobian, any(has_signs, fields))   # complex.jl
     rsig, jsig = signature(rforms, rfb), signature(jforms, jfb)   # before compiling: the compile-time fallbacks follow from the structure
     locs = Tuple(fl.loc for fl in fields)
     colors = color_cells(fields, ncells, toff)
@@ -800,6 +809,7 @@ function update(op::KernelOperator, res, jac)
                               op.linear_maps, op.fallback, op.skel, op.signed, op.jacobian, rsig, jsig, op.dvals)
     end
     bump!(:update_full)
+    check_value_types(field_spaces(op.U), field_spaces(op.V), rforms, jforms, op.jacobian, op.signed)
     nrows = sum(num_free_dofs, field_spaces(op.V))
     skel = SkeletonData[]
     rgroups = compile_groups(rforms, op.U, locs, D, op.colors, prev; linear_maps=lm, fallback=rfb, skel, previous_skel=op.skel,
@@ -983,12 +993,17 @@ end
 # ---------------------------------------------------------------------------------------------
 # Algebra interface
 
-Algebra.allocate_residual(op::KernelOperator, x::AbstractVector) = zeros(sum(num_free_dofs, field_spaces(op.V)))
+Algebra.allocate_residual(op::KernelOperator, x::AbstractVector) = zeros(value_type(op), sum(num_free_dofs, field_spaces(op.V)))
 Algebra.allocate_jacobian(op::KernelOperator, x::AbstractVector) =
-    op.jacobian === :matrixfree ? MatrixFreeJacobian(op) : register_matrix!(copy(sparsity_pattern(op)), op.pattern)
-Algebra.zero_initial_guess(op::KernelOperator) = zeros(sum(num_free_dofs, field_spaces(op.U)))
+    op.jacobian === :matrixfree ? MatrixFreeJacobian(op) : register_matrix!(pattern_matrix(sparsity_pattern(op), value_type(op)), op.pattern)
+Algebra.zero_initial_guess(op::KernelOperator) = zeros(value_type(op), sum(num_free_dofs, field_spaces(op.U)))
+"A matrix with the structure of the pattern `A0` and zero values of type `T`."
+pattern_matrix(A0::SparseMatrixCSC, ::Type{Float64}) = copy(A0)
+pattern_matrix(A0::SparseMatrixCSC, ::Type{T}) where {T} =
+    SparseMatrixCSC(size(A0)..., copy(SparseArrays.getcolptr(A0)), copy(rowvals(A0)), zeros(T, nnz(A0)))
 
 function Algebra.residual!(b::AbstractVector, op::KernelOperator, x::AbstractVector)
+    check_assembly_types(op, b, x)
     fill!(b, 0.0)
     dvals = refresh_dirichlet_values!(op)
     for g in op.rgroups
@@ -1000,6 +1015,7 @@ end
 function Algebra.jacobian!(A::SparseMatrixCSC, op::KernelOperator, x::AbstractVector)
     build_pattern!(op)             # positions (cells and facets) exist even if `A` was not allocated by `op`
     check_matrix(A, op.pattern)
+    check_assembly_types(op, A, x)
     fill!(nonzeros(A), 0.0)
     dvals = refresh_dirichlet_values!(op)
     for g in op.jgroups

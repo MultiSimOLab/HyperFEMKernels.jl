@@ -113,13 +113,26 @@ function collect_terms(a::LazyArray, coef::Float64)
             return collect_terms(b, coef * s.value)
         elseif b isa Fill && b.value isa Real
             return collect_terms(s, coef * b.value)
+        elseif s isa Fill && s.value isa Complex
+            return scale_terms(collect_terms(b, coef), s.value)
+        elseif b isa Fill && b.value isa Complex
+            return scale_terms(collect_terms(s, coef), b.value)
         end
     end
     error("HyperFEMKernels: unsupported combination of integrals ($(typeof(k)))")
 end
 collect_terms(a, coef) = error("HyperFEMKernels: unsupported contribution of type $(typeof(a))")
 
-is_constant_value(v) = v isa Real || v isa MultiValue
+"""
+Terms multiplied by a complex number `z` (`z * ∫(…)`): `z` enters the integrand as a parameter (a `Const`, so `update`
+with another value reuses the compiled code), distributed over its top-level sums so that the blocks of a
+multi-field form stay separate. The coefficient of a term stays real.
+"""
+scale_terms(terms::Vector{Term}, z::Complex) = [Term(t.coef, scale_node(t.expr, z), t.weights, t.jacobians) for t in terms]
+scale_node(n::Op, z) = (n.f === (+) || n.f === (-)) ? Op(n.f, Node[scale_node(a, z) for a in n.args]) : Op(*, Node[Const(z), n])
+scale_node(n::Node, z) = Op(*, Node[Const(z), n])
+
+is_constant_value(v) = v isa Number || v isa MultiValue
 
 function to_node(a::AbstractArray)
     a isa ProbeArray && return Leaf(a.probe.role, a.probe.field, a.probe.deriv, probe_valtype(a.probe), a.points, a.probe.side)

@@ -41,6 +41,7 @@ import Gridap.Fields: BroadcastingFieldOpMap, IntegrationMap
 import Gridap.CellData: CellField, CellPoint, DomainContribution, ReferenceDomain
 import Gridap.TensorValues: MultiValue, ThirdOrderTensorValue, HighOrderTensorValue, meas, outer
 import Gridap.MultiField: MultiFieldStyle, ConsecutiveMultiFieldStyle
+import Gridap.FESpaces: get_vector_type
 import Gridap.Algebra: NonlinearOperator
 import Gridap.Helpers: first_and_tail
 
@@ -73,6 +74,7 @@ include("smoothers.jl")
 include("pmultigrid.jl")
 include("functionals.jl")
 include("states.jl")
+include("complex.jl")
 include("verify.jl")
 include("introspection.jl")
 
