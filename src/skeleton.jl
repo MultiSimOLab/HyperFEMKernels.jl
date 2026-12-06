@@ -128,6 +128,8 @@ end
 function SkeletonGroup(terms::Vector{Term}, trian::Triangulation, Uspaces, locs, D::Int, ndl::Int, skel::SkeletonData, cls,
                        previous=Any[]; linear_maps::Bool=true)
     NF = length(Uspaces)
+    space_value_type(Uspaces) === Float64 ||
+        error("HyperFEMKernels: skeleton integrals of complex-valued spaces are not compiled yet")
     pf = PointForm(terms; nf=NF)
     ls = vcat(pf.test.leaves, pf.trial.leaves, leaves(terms, :unknown))
     isempty(ls) && error("HyperFEMKernels: integral without unknown, test or trial functions")

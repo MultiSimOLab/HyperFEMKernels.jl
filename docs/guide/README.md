@@ -59,6 +59,15 @@ The [README](../../README.md) has the short overview.
   reads no unknown and no data assembled from one element matrix per shape), `HFK_AUX_WORK_PER_TASK` (minimum quadrature
   points per task when the engine fills FE functions and functions of x on volume and boundary groups, default 512:
   small meshes are filled without tasks; skeleton groups and data evaluated by Gridap keep one task per thread).
+- **Complex-valued spaces.** FE spaces with real shape functions and complex values
+  (`TestFESpace(...; vector_type = Vector{ComplexF64})`: time-harmonic problems, a complex wavenumber, complex
+  material constants) are assembled with the same kernels: the integrand is evaluated in complex arithmetic and the
+  real and imaginary parts are contracted with the real tables separately (about twice the cost of the real
+  problem). Gridap's bilinear convention: nothing is conjugated (`conj` on a test or trial function has no effect),
+  so a Helmholtz matrix is complex symmetric. Complex numbers inside or outside the integrals are parameters
+  (`update` with another frequency reuses the compiled code). Not yet for complex spaces: the linear maps and
+  factorised Jacobians (the nested dual numbers are used), the matrix-product path, the matrix-free Jacobian,
+  `KernelFunctional` and H(div) fields (clear errors), skeleton integrals (Gridap fallback).
 - **Cheap updates.** Numbers in the weak form (load factors, time steps, material parameters) are
   run-time parameters: `update(op, res, jac)` with forms of the same structure (same measures,
   operations and constants up to their values, same FE functions, functions of the coordinates of

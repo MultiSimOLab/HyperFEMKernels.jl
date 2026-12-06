@@ -45,6 +45,8 @@ end
 function KernelFunctional(f, U::FESpace; reduce::Symbol=:sum, nthreads::Int=Threads.nthreads())
     reduce in (:sum, :min, :max) || throw(ArgumentError("HyperFEMKernels: KernelFunctional: reduce must be :sum, :min or :max (got :$reduce)"))
     Us = field_spaces(U)
+    space_value_type(Us) === Float64 ||
+        throw(ArgumentError("HyperFEMKernels: KernelFunctional does not support complex-valued spaces yet"))
     if U isa MultiFieldFESpace
         MultiFieldStyle(U) isa ConsecutiveMultiFieldStyle ||
             error("HyperFEMKernels: only ConsecutiveMultiFieldStyle multi-field spaces are supported")

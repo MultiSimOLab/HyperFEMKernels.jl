@@ -42,6 +42,8 @@ mutable struct MatrixFreeJacobian{TP,GD,BF}
 end
 
 function MatrixFreeJacobian(op::KernelOperator)
+    value_type(op) === Float64 || throw(ArgumentError("HyperFEMKernels: the matrix-free Jacobian does not support " *
+                                                      "complex-valued spaces yet: use `jacobian = :assembled`"))
     tps = map(op.jgroups) do g
         # sum factorisation for nodal fields on n-cubes without Hessian slots (the Hessian columns of W
         # take the dense path); nothing on skeletons

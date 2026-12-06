@@ -7,6 +7,7 @@ Assemble residual and Jacobian at the free values `x` with Gridap and with `op`,
 relative differences `(res = ‖b_k - b_g‖/‖b_g‖, jac = ‖A_k - A_g‖/‖A_g‖)`.
 """
 function check(res, jac, U, V, x::AbstractVector; op=KernelOperator(res, jac, U, V))
+    x = convert(Vector{eltype(get_vector_type(U))}, x)       # Gridap needs the value type of the spaces
     gop = get_algebraic_operator(FEOperator(res, jac, U, V))
     bg = Algebra.residual(gop, x)
     Ag = Algebra.jacobian(gop, x)
