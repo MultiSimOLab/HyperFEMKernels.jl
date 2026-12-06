@@ -102,3 +102,22 @@ end
     c3 = check(r2, j2, p.U, p.V, randx(p.U); op=op3)
     @test c3.res < TOL && c3.jac < TOL
 end
+
+@testset "a field on a sub-triangulation: the whole form is assembled by Gridap (issue #85)" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1), (8, 6))
+    Ω = Triangulation(model); dΩ = Measure(Ω, 4)
+    Ω1 = Triangulation(model, findall([isodd(i) || i > 30 for i in 1:num_cells(Ω)])); dΩ1 = Measure(Ω1, 4)
+    V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=[7]); U = TrialFESpace(V, 1.0)
+    V1 = TestFESpace(Ω1, ReferenceFE(lagrangian, Float64, 2)); U1 = TrialFESpace(V1)
+    X = MultiFieldFESpace([U, U1]); Y = MultiFieldFESpace([V, V1])
+    mk(α) = (((u, p), (v, q)) -> ∫(∇(v) ⋅ ∇(u) - v)dΩ + ∫(q * u + v * p + α * (q * p))dΩ1,
+             ((u, p), (du, dp), (v, q)) -> ∫(∇(v) ⋅ ∇(du))dΩ + ∫(q * du + v * dp + α * (q * dp))dΩ1)
+    op = fallback_op(KernelOperator, mk(0.1)..., X, Y)
+    x = randx(X)
+    c = check(mk(0.1)..., X, Y, x; op)
+    @test c.res < TOL && c.jac < TOL
+    op2 = fallback_op(update, op, mk(0.3)...)
+    @test op2.pattern === op.pattern
+    c2 = check(mk(0.3)..., X, Y, x; op=op2)
+    @test c2.res < TOL && c2.jac < TOL
+end

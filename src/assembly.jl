@@ -387,6 +387,12 @@ assembles it. `jacobian = :matrixfree`: `allocate_jacobian` returns a [`MatrixFr
 and `jacobian!` prepares it at the state (`prepare!`), so a Newton solver applies the tangent
 without forming it; the sparsity pattern is then only built if an assembled matrix is requested.
 
+Values the form reads through a function (a closure over a `Ref`, a mutable struct or a global) are part of the
+operation, not parameters: on the groups that take the linear maps their coefficients are evaluated when the
+operator is built or `update`d, so after changing such a value call `update(op, res, jac)` (numbers written in the
+form are parameters and are always read at the next assembly after `update`; Gridap would read the changed value
+at every assembly).
+
 Not reentrant: the element buffers live in the compiled groups (`GroupWork`) and are shared by the
 operators that `update` derives through its fast path, so the same operator, or two operators derived
 from the same one, must not be assembled from two tasks at the same time (each assembly is threaded
@@ -666,6 +672,8 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     trian = get_triangulation(Us[1])
     D = num_point_dims(trian)         # physical dimension (the cells may be lower-dimensional: manifold, see `GeoTable`)
     ncells = num_cells(trian)
+    why = different_cells(Us, Vs, ncells)
+    why === nothing || return gridap_operator(res, jac, U, V, why, Sparsity(nothing), nthreads, cache_aux, linear_maps, jacobian)
     fields = FieldLayout[]
     toff, uoff, loc = 0, 0, 0
     for (su, sv) in zip(Us, Vs)
@@ -688,6 +696,37 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     pattern = Sparsity(isempty(fb.jtrians) ? block_spec(jforms, jgroups, length(fields)) : nothing)
     op = KernelOperator(res, jac, U, V, fields, loc, rgroups, jgroups, pattern, colors, nthreads, cache_aux, linear_maps, fb, skel,
                         any(has_signs, fields), jacobian, rsig, jsig, initial_dirichlet_values(U))
+    jacobian === :assembled && build_pattern!(op)
+    op
+end
+
+"""
+Reason why the fields cannot be compiled together, or `nothing`: every field must be defined on the cells of the
+first one (a field whose space lives on a sub-triangulation is not supported yet, issue #85).
+"""
+function different_cells(Us, Vs, ncells::Int)
+    for (f, s) in enumerate(vcat(collect(Us), collect(Vs)))
+        n = num_cells(get_triangulation(s))
+        n == ncells && continue
+        k = (f - 1) % length(Us) + 1
+        return "field $k is defined on $n cells and field 1 on $ncells (a field on a sub-triangulation is not supported " *
+               "yet, see HyperFEMKernels.jl issue #85)"
+    end
+    nothing
+end
+
+"""
+An operator whose residual and Jacobian are assembled entirely by Gridap (hybrid fallback of the whole form, with a
+warning), for spaces the engine cannot compile (`different_cells`): no fields, groups or colours; the sparsity pattern
+is Gridap's.
+"""
+function gridap_operator(res, jac, U, V, why::String, pattern::Sparsity, nthreads, cache_aux, linear_maps, jacobian)
+    fb = Tuple{Any,String}[(:all, why)]
+    warn_fallback("residual", fb); warn_fallback("Jacobian", fb)
+    sig = signature(Form[], fb)
+    op = KernelOperator(res, jac, U, V, FieldLayout[], 0, Any[], Any[], pattern, Vector{Int32}[], nthreads, cache_aux, linear_maps,
+                        Fallback(Any[:all], Any[:all], SparseMatrixAssembler(U, V)), SkeletonData[], false, jacobian, sig, sig,
+                        initial_dirichlet_values(U))
     jacobian === :assembled && build_pattern!(op)
     op
 end
@@ -718,6 +757,11 @@ With `cache_aux = true` the auxiliary buffers are shared and never refilled, so 
 them (FE functions, functions of x and other `CellField`s) keeps its first values.
 """
 function update(op::KernelOperator, res, jac)
+    if isempty(op.fields)            # assembled entirely by Gridap (`gridap_operator`): the same pattern, the new forms
+        why = different_cells(field_spaces(op.U), field_spaces(op.V), num_cells(get_triangulation(field_spaces(op.U)[1])))
+        return gridap_operator(res, jac, op.U, op.V, something(why, "unsupported spaces"), op.pattern, op.nthreads, op.cache_aux,
+                               op.linear_maps, op.jacobian)
+    end
     D = num_point_dims(get_triangulation(field_spaces(op.U)[1]))
     locs = Tuple(fl.loc for fl in op.fields)
     prev = vcat(op.rgroups, op.jgroups)

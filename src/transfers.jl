@@ -223,8 +223,12 @@ end
 function run_colored(f, P::Prolongation)
     for color in P.colors
         nchunks = clamp(length(color) ÷ 16, 1, P.nthreads)
-        @sync for (i, ch) in enumerate(Iterators.partition(color, cld(length(color), nchunks)))
-            Threads.@spawn f(ch, P.bufs[i])
+        if nchunks == 1
+            f(color, P.bufs[1])                      # no task: no allocation (one thread, or a small colour)
+        else
+            @sync for (i, ch) in enumerate(Iterators.partition(color, cld(length(color), nchunks)))
+                Threads.@spawn f(ch, P.bufs[i])
+            end
         end
     end
     nothing
