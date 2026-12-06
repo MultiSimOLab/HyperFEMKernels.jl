@@ -23,3 +23,13 @@ reason = "on par with Gridap; a 1.02 band would oscillate with the noise of the 
 measured = "compiled/Gridap 1.006 [0.971–1.042] at 4 threads (A/A of the design, 2026-11-21)"
 date = "2026-11-21"
 decision = "advisor's proposal accepted by Jesús (2026-11-21)"
+
+[[exception]]
+case = "visco/update_states"
+threads = 1
+type = "slower_than_gridap"
+limit = 1.05
+reason = "on par with Gridap with one thread: the cost is the constitutive update at each point (the same HyperFEM functions in both); a 1.02 band oscillates with the noise of the pairs"
+measured = "compiled/Gridap 1.018 [1.013–1.022] on uniform-cells, 1.010 on main aad5262 (7 pairs); 0.99 in another run; 4 threads 0.70 (2026-12-06)"
+date = "2026-12-06"
+decision = "Jesús (2026-12-06)"
