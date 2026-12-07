@@ -160,6 +160,13 @@ end
         @test HK.counters()[path] == 1
         same_as_fresh(op2, form(f, b)..., Uv, Vv)
     end
+    # a term without state inputs is checked too
+    fc(c) = ((u, v) -> ∫(∇(v) ⊙ ∇(u) + (pick ∘ (v, CellField(c, Ω))) * 1.5)dΩ, (u, du, v) -> ∫(∇(v) ⊙ ∇(du))dΩ)
+    op = KernelOperator(fc(2.0)..., Uv, Vv)
+    HK.reset_counters!()
+    op2 = update(op, fc(-1.0)...)
+    @test HK.counters()[:update_full] == 1
+    same_as_fresh(op2, fc(-1.0)..., Uv, Vv)
 end
 
 @testset "the fast path allocates independently of the mesh size (no tables, no auxiliary buffers)" begin

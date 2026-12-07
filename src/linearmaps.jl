@@ -242,7 +242,7 @@ that branches on a parameter, `c > 0 ? a[1] : a[2]`) or make the term non-linear
 one, and `update` takes the full path. One evaluation of the term; the random generator of the user is not touched.
 """
 function check_map(m::SparseMapT{T}, coeffs, types, gidx, i) where {T}
-    isempty(gidx) && return nothing              # constant entries only: their values are the map, nothing to check
+    # a term without state inputs (constant entries only) is checked too: an entry outside the compiled positions
     Sr = with_check_rng(() -> Tuple(rand_value(X) for X in types))
     direct = coeffs(Sr)
     mapped = zeros(T, length(direct))

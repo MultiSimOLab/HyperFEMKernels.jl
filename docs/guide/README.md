@@ -96,9 +96,11 @@ The [README](../../README.md) has the short overview.
   The parameters are the real and complex floating-point numbers (and tensors of them); a complex number written
   with integers (`3im`) is taken as a complex float, and an integer coefficient of an arithmetic operation next to a
   floating-point value (`3 * (v * u)`) as a real float. Other integers (exponents, indices, arguments of user
-  functions) and booleans are structure: `update` with another value takes the full path, which compiles no new
-  code. The fast path also checks that the linear maps reproduce every term with the new values (a user function that
-  branches on a parameter can move an entry); if not, that `update` takes the full path.
+  functions; also an integer that multiplies a user function directly, `3 * (f ∘ u) * v`: write `3.0` to sweep it),
+  booleans and any other non-floating-point number (a `Rational`) are structure: `update` with another value takes the full path, which reuses the compiled
+  kernels (same code). The fast path also checks that the linear maps reproduce every term with the new values (a user
+  function that branches on a parameter can move an entry); if not, that `update` takes the full path, which then
+  generates the small function that applies the new maps.
 - **Matrix-free Jacobian.** `MatrixFreeJacobian` applies `J(x)·dx` without assembling, with sum
   factorisation on quadrilaterals and hexahedra; `KernelOperator(…; jacobian = :matrixfree)` hands
   it to a Newton solver and `MatrixFreeSolver` (Krylov.jl) solves the tangent systems on it, with

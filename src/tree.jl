@@ -308,7 +308,7 @@ end
 
 node_sig(n::Leaf) = (:leaf, n.role, n.field, n.deriv, n.T, n.side)
 # the value of a constant that is not a floating-point parameter (an integer exponent or index, a boolean) is
-# structure: `update` with another value takes the full path (it compiles nothing new: same code, other groups)
+# structure: `update` with another value takes the full path (the compiled kernels are reused: same code)
 node_sig(n::Const) = is_parameter(n.value) ? (:const, typeof(n.value)) : (:const, typeof(n.value), n.value)
 node_sig(n::Aux) = (:aux, typeof(n.array), aux_identity(n.array))
 node_sig(n::Op) = (:op, typeof(n.f), map(node_sig, n.args)...)
