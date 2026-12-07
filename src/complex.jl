@@ -222,8 +222,8 @@ group_work(tables, smv, smu, np::Int, ndl::Int, ::Type{ComplexF64}, rb) =
     GroupWork(SplitWork(tables, smv, smu, np, ndl, :res, rb), SplitWork(tables, smv, smu, np, ndl, :jac, rb))
 
 "Local values of `cell` (complex) and their real and imaginary parts."
-@inline function gather_split!(buf::SplitWork, op::KernelOperator, x, dvals, cell::Integer)
-    gather_cell!(buf.xl, op.fields, x, dvals, cell)
+@inline function gather_split!(buf::SplitWork, fields::Vector{FieldLayout}, x, dvals, cell::Integer)
+    gather_cell!(buf.xl, fields, x, dvals, cell)
     xl, xr, xi = buf.xl, buf.xr, buf.xi
     @inbounds @simd for i in eachindex(xl)
         xr[i] = real(xl[i])
@@ -436,18 +436,20 @@ end
 
 "Cells of a group on complex spaces (the method of `cells!` selected by the buffers)."
 function cells!(::Val{K}, b, A, op::KernelOperator, g::Group, x, dvals, auxd, cells, buf::SplitWork) where {K}
+    reg = group_region(op, g)
+    fields = reg.fields
     if K === :res
         for cell in cells
             sc = g.cellmap[cell]
-            gather_split!(buf, op, x, dvals, sc)
-            scatter_residual!(b, op.fields, element_residual_cplx!(buf, g, auxd, cell), sc)
+            gather_split!(buf, fields, x, dvals, sc)
+            scatter_residual!(b, fields, element_residual_cplx!(buf, g, auxd, cell), sc)
         end
     else
         K === :jac || error("HyperFEMKernels: block-diagonal assembly of complex-valued spaces is not supported yet")
-        nzpos, ndl = op.pattern.nzpos, op.ndl
+        nzpos, ndl = op.pattern.nzpos[g.region], reg.ndl
         for cell in cells
             sc = g.cellmap[cell]
-            gather_split!(buf, op, x, dvals, sc)
+            gather_split!(buf, fields, x, dvals, sc)
             if element_jacobian_cplx!(buf, g, auxd, cell)
                 scatter_jacobian_il!(A, nzpos, buf.K2, ndl, sc)
             else
@@ -467,9 +469,10 @@ the first columns, imaginary parts in the next ones), and the complex sum at the
 function uniform_jacobian!(nzv, op::KernelOperator, g::SplitGroup, x, dvals)
     auxd = aux_data(op, g)
     buf = task_buffers(g, Val(:jac), op, 1)
-    ndl, Ke, nc = op.ndl, g.Ke, length(g.reps)
+    reg = group_region(op, g)
+    ndl, Ke, nc = reg.ndl, g.Ke, length(g.reps)
     for (k, r) in enumerate(g.reps)
-        gather_split!(buf, op, x, dvals, g.cellmap[r])
+        gather_split!(buf, reg.fields, x, dvals, g.cellmap[r])
         if element_jacobian_cplx!(buf, g, auxd, r)
             K2 = buf.K2
             @inbounds for jj in 1:ndl, ii in 1:ndl
@@ -483,7 +486,7 @@ function uniform_jacobian!(nzv, op::KernelOperator, g::SplitGroup, x, dvals)
             end
         end
     end
-    nzpos, n2 = op.pattern.nzpos, ndl^2
+    nzpos, n2 = op.pattern.nzpos[g.region], ndl^2
     class, cells, cellmap = g.class, g.ucells, g.cellmap
     @inbounds for i in eachindex(cells)
         k, sc = class[i], cellmap[cells[i]]
@@ -498,8 +501,9 @@ end
 "Bytes allocated by one element residual or Jacobian of a group on complex spaces (`allocations`)."
 function _element_allocations(kind::Symbol, op::KernelOperator, g::SplitGroup, x, dvals)
     auxd = materialize_aux(g, 1)
-    buf = SplitWork(g.tables, g.smv, g.smu, g.geo.np, op.ndl, kind === :residual ? :res : :jac, g.rb)
-    gather_split!(buf, op, x, dvals, g.cellmap[1])
+    reg = group_region(op, g)
+    buf = SplitWork(g.tables, g.smv, g.smu, g.geo.np, reg.ndl, kind === :residual ? :res : :jac, g.rb)
+    gather_split!(buf, reg.fields, x, dvals, g.cellmap[1])
     if kind === :residual
         element_residual_cplx!(buf, g, auxd, 1)
         return @allocated element_residual_cplx!(buf, g, auxd, 1)

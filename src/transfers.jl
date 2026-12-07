@@ -146,7 +146,7 @@ function Prolongation(Uc::FESpace, Uf::FESpace; nthreads::Int=Threads.nthreads()
     end
     # colouring by the fine dofs: cells sharing a coarse dof share it as a fine dof too, so the same
     # colours serve the scatter-add of the restriction
-    layouts = [FieldLayout(tf.ids_f, tf.ids_f, tf.off_f, tf.off_f, 0, size(tf.ids_f, 1)) for tf in fields]
+    layouts = [FieldLayout(tf.ids_f, tf.ids_f, tf.off_f, tf.off_f, 0, size(tf.ids_f, 1); field=k) for (k, tf) in enumerate(fields)]
     colors = color_cells(layouts, size(fields[1].ids_f, 2), off_f)
     ndc = maximum(size(tf.ids_c, 1) for tf in fields); ndf = maximum(size(tf.ids_f, 1) for tf in fields)
     bufs = [(zeros(ndc), zeros(ndf)) for _ in 1:nthreads]
