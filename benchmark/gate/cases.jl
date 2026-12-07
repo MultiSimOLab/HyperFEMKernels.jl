@@ -272,15 +272,20 @@ end
 
 # --- fields on different subdomains (issue #85): submarine-like 2D on P2 triangles, three fields on four regions ------
 # (p on water + coating, u on steel + coating, pa on air; rings by the radius of the cell centroid), volume integrals and
-# an anisotropic tensor of x on the water; real and complex. A base without regions assembles it with Gridap.
+# an anisotropic tensor of x on the water; real and complex. The mesh is a mapped grid (cells that are not translates
+# of each other, as on a mesh from Gmsh). `subdomains_aux`: an integral across two regions with an FE function as
+# data and a boundary integral with the normal (auxiliary data filled per group). A base without regions assembles
+# them with Gridap.
 function group_subdomains()
-    model = simplexify(CartesianDiscreteModel((-1, 1, -1, 1), (64, 64)))
+    warp(x) = VectorValue(x[1] + 0.04 * sin(π * x[2]), x[2] + 0.04 * sin(π * x[1]))
+    model = simplexify(CartesianDiscreteModel((-1, 1, -1, 1), (64, 64); map=warp))
     Ω = Triangulation(model)
     r = map(c -> norm(sum(c) / length(c)), get_cell_coordinates(Ω))
     reg = map(x -> x < 0.35 ? 1 : x < 0.45 ? 2 : x < 0.55 ? 3 : 4, r)           # air, steel, coating, water
     Tr(ids) = Triangulation(model, [k in ids for k in reg])
     Ωa, Ωs, Ωc, Ωw, Ωp, Ωu = Tr((1,)), Tr((2,)), Tr((3,)), Tr((4,)), Tr((3, 4)), Tr((2, 3))
-    dΩa, dΩs, dΩc, dΩw = Measure(Ωa, 4), Measure(Ωs, 4), Measure(Ωc, 4), Measure(Ωw, 6)
+    dΩa, dΩs, dΩc, dΩw, dΩp = Measure(Ωa, 4), Measure(Ωs, 4), Measure(Ωc, 4), Measure(Ωw, 6), Measure(Ωp, 4)
+    Γ = BoundaryTriangulation(model; tags="boundary"); dΓ = Measure(Γ, 4); n = get_normal_vector(Γ)
     for (prefix, Tv, s) in (("subdomains_r", Float64, 1.0), ("subdomains_c", ComplexF64, 1.0 + 0.1im))
         A = CellField(x -> (er = x / norm(x); P = er ⊗ er; g = 1 + s * norm(x); (1 / g) * P + g * (one(P) - P)), Ωw)
         vt = Vector{Tv}
@@ -297,6 +302,14 @@ function group_subdomains()
         rng = MersenneTwister(1)
         x = Tv === Float64 ? randn(rng, num_free_dofs(X)) : complex.(randn(rng, num_free_dofs(X)), randn(rng, num_free_dofs(X)))
         assembly_cases!(prefix, res, jac, X, Y, x)
+        if Tv === Float64                          # p free on the boundary: the boundary integral reaches its dofs
+            Vp2 = TestFESpace(Ωp, ReferenceFE(lagrangian, Float64, 2))
+            Y2 = MultiFieldFESpace([Vp2, Vu, Va]); X2 = MultiFieldFESpace([TrialFESpace(Vp2), TrialFESpace(Vu), TrialFESpace(Va)])
+            ph = FEFunction(TrialFESpace(Vp2), randn(rng, num_free_dofs(Vp2)))       # a previous pressure, as data
+            Baux(x, y) = B(x, y) + ∫((1 + ph * ph) * (y[1] * x[1]))dΩp + ∫((n ⋅ ∇(x[1])) * y[1])dΓ
+            assembly_cases!("subdomains_aux", (x, y) -> Baux(x, y) - ∫(y[3])dΩa, (x, dx, y) -> Baux(dx, y), X2, Y2,
+                            randn(rng, num_free_dofs(X2)))
+        end
     end
 end
 

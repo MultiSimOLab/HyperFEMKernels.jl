@@ -131,6 +131,8 @@ mutable struct Group{NSV,NSU,PF,TT,AUX,SV,SU,D,NF,LF,JF,UU,RB,GW} <: AbstractGro
     const region::Int                    # region of its cells (`Region`, `op.regions`): numbering and positions it uses
     const fmap::Vector{Int}              # local index of each field of the operator in the region (0: absent); empty when the
                                          # fields of the region are those of the operator (`local_terms`, applied again by `rebind`)
+    const cols::Vector{Int32}            # integration cells of its colours, in increasing order: the columns of its
+                                         # auxiliary data that the engine fills (`materialize_aux!`)
 end
 
 "Numbering (`Region`) of the cells of group `g` in operator `op`."
@@ -194,7 +196,8 @@ function Group(terms::Vector{Term}, trian::Triangulation, Uspaces, locs, D::Int,
     any(((t, u),) -> t isa PiolaTable && has_hess(u), zip(tables, use)) &&
         error("HyperFEMKernels: second derivatives (∇∇) of H(div) fields are not supported")
     rb = Tuple(residual_weights(t, sp, geo.np) for (t, sp) in zip(tables, smv))
-    aux = Tuple(engine_aux(a.array, geo, () -> group_columns(colors), eachindex(cellmap)) for a in pf.aux)
+    cols = group_columns(colors)
+    aux = Tuple(engine_aux(a.array, geo, () -> cols, eachindex(cellmap)) for a in pf.aux)
     AUX = Tuple{(Matrix{eltype(eltype(a))} for a in aux)...}
     NF = length(tables)
     Tv = space_value_type(Uspaces)
@@ -204,11 +207,11 @@ function Group(terms::Vector{Term}, trian::Triangulation, Uspaces, locs, D::Int,
     end
     ndl = locs[end] + ndofs(tables[end])
     work = group_work(tables, smv, smu, geo.np, ndl, Tv, rb)
-    ucells, class, reps = uniform_classes(pf, terms, geo, colors)
+    ucells, class, reps = uniform_classes(pf, terms, geo, cols)
     Ke = zeros(isempty(reps) ? 0 : ndl^2, (Tv === Float64 ? 1 : 2) * length(reps))   # complex: real parts, then imaginary parts
     Group{pf.test.nslots,pf.trial.nslots,typeof(pf),typeof(tables),AUX,typeof(smv),typeof(smu),D,NF,typeof(lin),typeof(geo.Jf),typeof(use),typeof(rb),typeof(work)}(
         pf, lin, NTuple{NF,Int}(locs), tables, use, rb, geo, aux, smv, smu, trian, collect(xq), Ref{Any}(nothing), cellmap, colors,
-        objectid(terms[1].weights), work, ucells, class, reps, Ke, region, fmap)
+        objectid(terms[1].weights), work, ucells, class, reps, Ke, region, fmap, cols)
 end
 
 function geometry_cells(cellmap::Vector{Int32}, scells::Vector{Int32})
@@ -217,10 +220,10 @@ function geometry_cells(cellmap::Vector{Int32}, scells::Vector{Int32})
 end
 
 "Geometry classes of a Jacobian group whose integrand reads only test and trial functions and numbers (`is_uniform`); empty otherwise."
-function uniform_classes(pf::PointForm, terms::Vector{Term}, geo::GeoTable, colors::Vector{Vector{Int32}})
+function uniform_classes(pf::PointForm, terms::Vector{Term}, geo::GeoTable, cols::Vector{Int32})
     none = (Int32[], Int32[], Int32[])
     pf.trial.nslots > 0 && pf.test.nslots > 0 && isempty(pf.aux) && isempty(leaves(terms, :unknown)) || return none
-    cells = sort!(reduce(vcat, colors; init=Int32[]))
+    cells = cols
     class, reps = geometry_classes(geo.coords, cells)
     isempty(reps) ? none : (cells, class, reps)
 end
@@ -251,10 +254,10 @@ rebind_lin(ff::FactorForm, terms, pf, tables, aux) = FactorForm(terms, pf, ff)
 function rebind(g::Group, terms::Vector{Term})
     isempty(g.fmap) || (terms = local_terms(terms, g.fmap, g.trian))
     pf = PointForm(terms, g.pf)
-    aux = Tuple(engine_aux(a.array, g.geo, () -> group_columns(g.colors), eachindex(g.cellmap)) for a in pf.aux)
+    aux = Tuple(engine_aux(a.array, g.geo, () -> g.cols, eachindex(g.cellmap)) for a in pf.aux)
     lin = rebind_lin(g.lin, terms, pf, g.tables, aux)
     typeof(g)(pf, lin, g.locs, g.tables, g.use, g.rb, g.geo, aux, g.smv, g.smu, g.trian, g.xq, g.auxcache, g.cellmap, g.colors, g.wkey, g.work,
-              g.ucells, g.class, g.reps, g.Ke, g.region, g.fmap)
+              g.ucells, g.class, g.reps, g.Ke, g.region, g.fmap, g.cols)
 end
 
 rebind_groups(groups::Vector{Any}, forms::Vector{Form}) = Any[rebind(g, terms_of(g, forms)) for g in groups]
@@ -1200,6 +1203,8 @@ end
 # are allocated once per group (first assembly) and refilled in place at every assembly, so that a
 # field that changes between assemblies (a previous state updated per load step) is always current
 # and the assembly allocates nothing for them; with `cache_aux = true` they are filled only once.
+# Only the columns a group integrates (`Group.cols`, its colours) are filled: the other columns (cells of other
+# regions, faces of other classes) are never read and stay uninitialised.
 
 "Dense values (np × ncells) of the auxiliary arrays of a group (a tuple of type `AUX`), newly allocated."
 function materialize_aux(g::Group{NSV,NSU,PF,TT,AUX}, nthreads::Int) where {NSV,NSU,PF,TT,AUX}
@@ -1249,11 +1254,17 @@ function materialize_one!(M::Matrix, a::FEArray, g::Group, nt::Int, k::Int)
     # cell integrals at the points of the FE leaf's basis table; anything else (boundary integrals,
     # other points) takes Gridap's lazy array, which gives the same values
     (g.geo.Jf === nothing && length(a) == ncells && size(a.fe.N, 1) == np) || return materialize_gridap!(M, a, g, nt)
-    nt = aux_tasks(nt, ncells, np)
-    if nt == 1 || ncells <= 1
-        materialize_fe!(M, a, 1:ncells, np, g.geo, fe_buffer(g, k, 1, a))
+    # only the cells the group integrates (one region, one class of faces): a range when it integrates them all, so the
+    # tasks capture ranges as before (no views)
+    length(g.cols) == ncells ? fill_fe!(M, a, g, nt, k, 1:ncells) : fill_fe!(M, a, g, nt, k, g.cols)
+end
+function fill_fe!(M::Matrix, a::FEArray, g::Group, nt::Int, k::Int, cells)
+    np, n = g.geo.np, length(cells)
+    nt = aux_tasks(nt, n, np)
+    if nt == 1 || n <= 1
+        materialize_fe!(M, a, cells, np, g.geo, fe_buffer(g, k, 1, a))
     else
-        chunks = Iterators.partition(1:ncells, cld(ncells, nt))
+        chunks = Iterators.partition(cells, cld(n, nt))
         for t in 1:length(chunks)
             fe_buffer(g, k, t, a)                    # allocated serially, before the tasks
         end
@@ -1266,11 +1277,15 @@ end
 materialize_one!(M::Matrix, a, g::Group, nt::Int, k::Int) = materialize_gridap!(M, a, g, nt)
 function materialize_gridap!(M::Matrix, a, g::Group, nt::Int)
     a isa StateColumns && return M               # a KernelState (states.jl): its matrix is the dense value
-    np, ncells = g.geo.np, size(g.geo.coords, 2)
-    if nt == 1 || ncells <= 1
-        _materialize!(M, a, 1:ncells, np)
+    ncells = size(g.geo.coords, 2)
+    length(g.cols) == ncells ? fill_gridap!(M, a, g, nt, 1:ncells) : fill_gridap!(M, a, g, nt, g.cols)
+end
+function fill_gridap!(M::Matrix, a, g::Group, nt::Int, cells)
+    np, n = g.geo.np, length(cells)
+    if nt == 1 || n <= 1
+        _materialize!(M, a, cells, np)
     else
-        @sync for ch in Iterators.partition(1:ncells, cld(ncells, nt))
+        @sync for ch in Iterators.partition(cells, cld(n, nt))
             Threads.@spawn _materialize!(M, a, ch, np)
         end
     end

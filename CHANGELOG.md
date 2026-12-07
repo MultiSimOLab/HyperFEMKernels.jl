@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Auxiliary data filled only on the cells of each group.** FE functions and Gridap arrays used as data (a normal,
+  a previous state) are evaluated only on the cells (or faces) the group integrates: a boundary integral split into
+  classes of faces, or an integral across several regions, no longer fills every cell of its triangulation for each
+  group. Boundary integral with the normal on 28 faces in 4 classes: 53 696 → 24 128 B per assembly; across two
+  regions: 80 544 → 31 264 B.
+
 - **Fields on different subdomains.** A multi-field space whose fields live on different cells (a sub-triangulation
   each, or the same cells in another order) is compiled: the cells are grouped into regions with the same set of
   fields, each region with its own numbering, element size and nonzero positions, and each integral is compiled once
