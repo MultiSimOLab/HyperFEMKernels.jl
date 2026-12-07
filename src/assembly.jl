@@ -32,15 +32,38 @@ FieldLayout(test_ids, trial_ids, test_off, trial_off, loc, nd, signs=Matrix{Int8
 has_signs(fl::FieldLayout) = !isempty(fl.signs)
 
 """
-Numbering of a set of cells on which the same fields are defined: the `FieldLayout` of each field present, in the
-order of the fields of the operator (`loc` counted in the element vector of the region), and the size `ndl` of that
-element vector (the cells themselves are those the layouts are indexed by). The groups of a region gather, assemble and scatter with its numbering (`group_region`). With every field on every
-cell (the only case so far) the operator has a single region, whose numbering is also `op.fields` and `op.ndl`.
+A region: the cells of the model on which the same fields are defined (`regions.jl`), and their numbering: the
+`FieldLayout` of each field present, in the order of the fields of the operator (`loc` counted in the element vector
+of the region; columns: the cells of the region), and the size `ndl` of that element vector. `cells`: the cells of the
+model, in the order of the triangulation of the first field of the region; `scells`: their positions in that
+triangulation (the geometry of the groups); both empty for the single region of fields all on the same cells; `offset`: the first cell of the region in the colouring, which numbers the
+cells of all the regions one after the other. The groups of a region gather, assemble and scatter with its numbering
+(`group_region`). With every field on every cell the operator has a single region, whose numbering is also
+`op.fields` and `op.ndl`.
 """
 struct Region
     fields::Vector{FieldLayout}
     ndl::Int
+    cells::Vector{Int32}
+    scells::Vector{Int32}
+    offset::Int
 end
+Region(fields::Vector{FieldLayout}, ndl::Int) = Region(fields, ndl, Int32[], Int32[], 0)
+"Region of each cell of the model (0: no field there) and the index of the cell in its region (`Region.cells`)."
+struct RegionMap
+    region::Vector{Int32}
+    rcell::Vector{Int32}
+end
+RegionMap() = RegionMap(Int32[], Int32[])
+
+"A field used on cells where its space is not defined (`∫(p * q)dΩ` with `p` on a part of `Ω`): an error, never a fallback."
+struct FieldNotDefined <: Exception
+    msg::String
+end
+Base.showerror(io::IO, e::FieldNotDefined) = print(io, e.msg)
+
+"Number of cells of region `r`."
+region_ncells(r::Region) = isempty(r.fields) ? 0 : size(r.fields[1].test_ids, 2)
 
 "Triangulations assembled by Gridap (`[:all]` = every contribution) and the Gridap assembler."
 struct Fallback
@@ -106,6 +129,8 @@ mutable struct Group{NSV,NSU,PF,TT,AUX,SV,SU,D,NF,LF,JF,UU,RB,GW} <: AbstractGro
     const reps::Vector{Int32}            # representative integration cell of each class; the three are empty if not uniform
     const Ke::Matrix{Float64}            # ndl² × number of classes: element matrix of each class in the order of `nzpos`
     const region::Int                    # region of its cells (`Region`, `op.regions`): numbering and positions it uses
+    const fmap::Vector{Int}              # local index of each field of the operator in the region (0: absent); empty when the
+                                         # fields of the region are those of the operator (`local_terms`, applied again by `rebind`)
 end
 
 "Numbering (`Region`) of the cells of group `g` in operator `op`."
@@ -143,7 +168,7 @@ end
 @inline hess_weights(::SlotSpec{NC1,LV1,HV1,HG1,HH1}, ::SlotSpec{NC2,LV2,HV2,HG2,HH2}) where {NC1,LV1,HV1,HG1,HH1,NC2,LV2,HV2,HG2,HH2} = Val{HH1 || HH2}()
 
 function Group(terms::Vector{Term}, trian::Triangulation, Uspaces, locs, D::Int, cellmap, colors, previous=Any[];
-               linear_maps::Bool=true, boundary=nothing, region::Int=1)
+               linear_maps::Bool=true, boundary=nothing, region::Int=1, fmap::Vector{Int}=Int[], scells=nothing)
     pf = PointForm(terms; nf=length(Uspaces))
     ls = vcat(pf.test.leaves, pf.trial.leaves, leaves(terms, :unknown))
     isempty(ls) && error("HyperFEMKernels: integral without unknown, test or trial functions")
@@ -152,10 +177,13 @@ function Group(terms::Vector{Term}, trian::Triangulation, Uspaces, locs, D::Int,
     # quadrature points in the reference cell (for a boundary group: the face points mapped to the cell)
     xq = boundary === nothing ? uniform_value(get_data(ls[1].points), "the quadrature points") : boundary.xq
     # reuse geometry and shape-function tables of a previous operator with the same quadrature
-    k = findfirst(g -> g isa Group && g.trian === trian && g.xq == xq && g.geo.w == w, previous)
+    k = findfirst(g -> g isa Group && g.trian === trian && g.region == region && g.xq == xq && g.geo.w == w, previous)
     if k === nothing
         strian = get_triangulation(Uspaces[1])
-        geo = boundary === nothing ? GeoTable(strian, xq, w; cells=cellmap) : GeoTable(strian, xq, w; cells=cellmap, Jf=boundary.Jf)
+        # cells of the triangulation of the first field (a group of one region among several: its cells mapped through the
+        # region, the cells of other regions, which it does not integrate, to any cell)
+        gcells = scells === nothing ? cellmap : geometry_cells(cellmap, scells)
+        geo = boundary === nothing ? GeoTable(strian, xq, w; cells=gcells) : GeoTable(strian, xq, w; cells=gcells, Jf=boundary.Jf)
         tables = Tuple(field_table(s, xq, D) for s in Uspaces)
     else
         geo, tables = previous[k].geo, previous[k].tables
@@ -180,7 +208,12 @@ function Group(terms::Vector{Term}, trian::Triangulation, Uspaces, locs, D::Int,
     Ke = zeros(isempty(reps) ? 0 : ndl^2, (Tv === Float64 ? 1 : 2) * length(reps))   # complex: real parts, then imaginary parts
     Group{pf.test.nslots,pf.trial.nslots,typeof(pf),typeof(tables),AUX,typeof(smv),typeof(smu),D,NF,typeof(lin),typeof(geo.Jf),typeof(use),typeof(rb),typeof(work)}(
         pf, lin, NTuple{NF,Int}(locs), tables, use, rb, geo, aux, smv, smu, trian, collect(xq), Ref{Any}(nothing), cellmap, colors,
-        objectid(terms[1].weights), work, ucells, class, reps, Ke, region)
+        objectid(terms[1].weights), work, ucells, class, reps, Ke, region, fmap)
+end
+
+function geometry_cells(cellmap::Vector{Int32}, scells::Vector{Int32})
+    c0 = scells[cellmap[findfirst(!iszero, cellmap)]]
+    Int32[c == 0 ? c0 : scells[c] for c in cellmap]
 end
 
 "Geometry classes of a Jacobian group whose integrand reads only test and trial functions and numbers (`is_uniform`); empty otherwise."
@@ -216,11 +249,12 @@ rebind_lin(ff::FactorForm, terms, pf, tables, aux) = FactorForm(terms, pf, ff)
 
 "The group `g` with its values (operations, coefficients, parameters, auxiliary arrays, linear maps) read from `terms`."
 function rebind(g::Group, terms::Vector{Term})
+    isempty(g.fmap) || (terms = local_terms(terms, g.fmap, g.trian))
     pf = PointForm(terms, g.pf)
     aux = Tuple(engine_aux(a.array, g.geo, () -> group_columns(g.colors), eachindex(g.cellmap)) for a in pf.aux)
     lin = rebind_lin(g.lin, terms, pf, g.tables, aux)
     typeof(g)(pf, lin, g.locs, g.tables, g.use, g.rb, g.geo, aux, g.smv, g.smu, g.trian, g.xq, g.auxcache, g.cellmap, g.colors, g.wkey, g.work,
-              g.ucells, g.class, g.reps, g.Ke, g.region)
+              g.ucells, g.class, g.reps, g.Ke, g.region, g.fmap)
 end
 
 rebind_groups(groups::Vector{Any}, forms::Vector{Form}) = Any[rebind(g, terms_of(g, forms)) for g in groups]
@@ -330,7 +364,7 @@ the pattern with every block on every cell (`spec = nothing`): the fallback part
 changing the signature, and that pattern covers whatever it adds on the cells.
 """
 struct BlockSpec
-    cells::Vector{Tuple{Triangulation,Vector{Int32},BitMatrix}}   # (triangulation, its cell map, mask)
+    cells::Vector{Tuple{Triangulation,Vector{Int32},BitMatrix,Int}}   # (triangulation, cell map, mask over the fields of the region, region)
     skel::Vector{Tuple{Triangulation,BitMatrix}}
 end
 
@@ -358,21 +392,25 @@ function form_blocks(terms::Vector{Term}, nf::Int; skeleton::Bool=false)
 end
 
 "The `BlockSpec` of the Jacobian forms `jforms` compiled into `jgroups` (forms assembled by Gridap have no group: their pattern is Gridap's)."
-function block_spec(jforms::Vector{Form}, jgroups::Vector{Any}, nf::Int)
-    cells = Tuple{Triangulation,Vector{Int32},BitMatrix}[]
+function block_spec(jforms::Vector{Form}, jgroups::Vector{Any}, nf::Int, regions::Vector{Region}=Region[])
+    cells = Tuple{Triangulation,Vector{Int32},BitMatrix,Int}[]
     sk = Tuple{Triangulation,BitMatrix}[]
     for form in jforms
         k = findfirst(g -> g.trian === form.trian, jgroups)
         k === nothing && continue
-        g = jgroups[k]
-        if g isa SkeletonGroup
+        if jgroups[k] isa SkeletonGroup
             m = form_blocks(form.terms, nf; skeleton=true)
             e = findfirst(x -> x[1] === form.trian, sk)
             e === nothing ? push!(sk, (form.trian, m)) : (sk[e][2] .|= m)
         else
             m = form_blocks(form.terms, nf)
-            e = findfirst(x -> x[1] === form.trian, cells)
-            e === nothing ? push!(cells, (form.trian, g.cellmap, m)) : (cells[e][3] .|= m)
+            for g in jgroups                       # one entry per region of the triangulation (its fields)
+                g isa Group && g.trian === form.trian || continue
+                r = g.region
+                mr = by_regions(regions, nf) ? m[region_fields(regions[r]), region_fields(regions[r])] : m
+                e = findfirst(x -> x[1] === form.trian && x[4] == r, cells)
+                e === nothing ? push!(cells, (form.trian, g.cellmap, mr, r)) : (cells[e][3] .|= mr)
+            end
         end
     end
     BlockSpec(cells, sk)
@@ -382,7 +420,7 @@ end
 covers(::Nothing, new) = true
 covers(old::BlockSpec, ::Nothing) = false
 function covers(old::BlockSpec, new::BlockSpec)
-    all(((tr, _, m),) -> any(((tr0, _, m0),) -> tr0 === tr && all(m .<= m0), old.cells), new.cells) &&
+    all(((tr, _, m, r),) -> any(((tr0, _, m0, r0),) -> tr0 === tr && r0 == r && all(m .<= m0), old.cells), new.cells) &&
         all(((tr, m),) -> any(((tr0, m0),) -> tr0 === tr && all(m .<= m0), old.skel), new.skel)
 end
 
@@ -437,9 +475,11 @@ mutable struct KernelOperator{R,J,US,VS} <: NonlinearOperator   # mutable: passe
     const jac::J
     const U::US
     const V::VS
-    const fields::Vector{FieldLayout}      # numbering of the fields (that of the only region; empty when assembled by Gridap)
+    const fields::Vector{FieldLayout}      # numbering of the fields: that of the only region; empty with several regions
+                                           # (fields on different subdomains) and when assembled by Gridap
     const ndl::Int
     const regions::Vector{Region}          # numbering of the cells of each region (`Region`; one region: `fields`, `ndl`)
+    const rmap::RegionMap                  # region of each cell of the model and its index in the region
     const rgroups::Vector{Any}
     const jgroups::Vector{Any}
     const pattern::Sparsity                # sparsity pattern and nonzero positions (see `Sparsity`)
@@ -519,7 +559,7 @@ end
 Integration cells grouped by the colour of their FE-space cell. Several integration cells may
 map to the same FE cell (faces of a boundary): they are put in different colours.
 """
-function group_colors(colors::Vector{Vector{Int32}}, cmap::Vector{Int32}, nspace::Int; subset=nothing)
+function group_colors(colors::Vector{Vector{Int32}}, cmap::Vector{Int32}, nspace::Int; subset=nothing, offset::Int=0)
     color_of = zeros(Int32, nspace)
     for (c, cells) in enumerate(colors), cell in cells
         color_of[cell] = c
@@ -527,7 +567,7 @@ function group_colors(colors::Vector{Vector{Int32}}, cmap::Vector{Int32}, nspace
     out = Dict{Tuple{Int32,Int},Vector{Int32}}()
     seen = Dict{Int32,Int}()
     for tc in (subset === nothing ? eachindex(cmap) : subset)
-        sc = cmap[tc]
+        sc = cmap[tc] + offset            # the colouring numbers the cells of all the regions one after the other
         k = get(seen, sc, 0) + 1
         seen[sc] = k
         push!(get!(out, (color_of[sc], k), Int32[]), Int32(tc))
@@ -542,15 +582,18 @@ quadrature or operation) are added to `fallback` with the reason and are assembl
 function compile_groups(forms::Vector{Form}, U, locs, D::Int, colors, previous=Any[];
                         linear_maps::Bool=true, fallback=Tuple{Any,String}[],
                         skel::Vector{SkeletonData}=SkeletonData[], previous_skel::Vector{SkeletonData}=SkeletonData[],
-                        fields::Vector{FieldLayout}=FieldLayout[], nrows::Int=0, ndl::Int=0, facet_colors::Bool=true)
+                        fields::Vector{FieldLayout}=FieldLayout[], nrows::Int=0, ndl::Int=0, facet_colors::Bool=true,
+                        regions::Vector{Region}=Region[], rmap::RegionMap=RegionMap())
     groups = Any[]
     Us = field_spaces(U)
+    several = by_regions(regions, length(Us))   # fields on different subdomains: groups per region (`regions.jl`)
     strian = get_triangulation(Us[1])
     Dc = num_cell_dims(strian)        # dimension of the cells of the spaces (< D on a manifold triangulation)
     for form in forms
         fgroups = Any[]
         try
             if is_skeleton(form.trian, Dc)
+                several && error("HyperFEMKernels: skeleton and interface integrals with fields on different subdomains are not compiled yet")
                 # facets with two cells: the data of the skeleton (cells per facet, colouring) is shared by the
                 # classes of all the forms on it and reused from a previous operator (`update`)
                 k = findfirst(s -> s.trian === form.trian, skel)
@@ -572,6 +615,11 @@ function compile_groups(forms::Vector{Form}, U, locs, D::Int, colors, previous=A
                 for kk in order, cls in skeleton_classes(form.trian, bykey[kk], Dc)
                     push!(fgroups, SkeletonGroup(bykey[kk], form.trian, Us, locs, D, ndl, sd, cls, previous; linear_maps))
                 end
+                append!(groups, fgroups)
+                continue
+            end
+            if several
+                append!(fgroups, region_groups(form, Us, regions, rmap, D, Dc, colors, previous; linear_maps))
                 append!(groups, fgroups)
                 continue
             end
@@ -599,13 +647,57 @@ function compile_groups(forms::Vector{Form}, U, locs, D::Int, colors, previous=A
                 end
             end
         catch err
-            err isa InterruptException && rethrow()
+            (err isa InterruptException || err isa FieldNotDefined) && rethrow()
             push!(fallback, (form.trian, sprint(showerror, err)))
             continue
         end
         append!(groups, fgroups)
     end
     groups
+end
+
+"""
+Groups of a volume or boundary form whose cells may lie in several regions: one group per region (and per quadrature
+and class of faces), with the fields of the region renumbered (`local_terms`) and the cells of the other regions left
+out of its colours (cell map 0). The cell map and colours of a previous operator on the same triangulation and region
+are reused (`update`).
+"""
+function region_groups(form::Form, Us, regions::Vector{Region}, rmap::RegionMap, D::Int, Dc::Int, colors, previous; linear_maps)
+    out = Any[]
+    reg, rc = integration_regions(form.trian, rmap, Dc)
+    ntot = sum(region_ncells, regions)
+    bykey = Dict{UInt,Vector{Term}}()
+    order = UInt[]
+    for t in form.terms
+        k = objectid(t.weights)
+        haskey(bykey, k) || (push!(order, k); bykey[k] = Term[])
+        push!(bykey[k], t)
+    end
+    for r in Int.(sort!(unique(reg)))
+        R = regions[r]
+        Ur = Us[region_fields(R)]
+        locs = Tuple(fl.loc for fl in R.fields)
+        gl = field_map(R, length(Us))
+        prev = findfirst(g -> g isa Group && g.trian === form.trian && g.region == r, previous)
+        cmap = prev === nothing ? Int32[reg[i] == r ? rc[i] : Int32(0) for i in eachindex(reg)] : previous[prev].cellmap
+        cells = Int32[i for i in eachindex(reg) if reg[i] == r]
+        for k in order
+            terms = local_terms(bykey[k], gl, form.trian)
+            if num_cell_dims(form.trian) == Dc
+                gcolors = prev === nothing ? group_colors(colors, cmap, ntot; subset=cells, offset=R.offset) : previous[prev].colors
+                push!(out, Group(terms, form.trian, Ur, locs, D, cmap, gcolors, previous; linear_maps, region=r, fmap=gl, scells=R.scells))
+            else
+                for b in boundary_classes(form.trian, terms, Dc)
+                    faces = filter(i -> reg[i] == r, b.faces)
+                    isempty(faces) && continue
+                    gcolors = group_colors(colors, cmap, ntot; subset=faces, offset=R.offset)
+                    push!(out, Group(terms, form.trian, Ur, locs, D, cmap, gcolors, previous; linear_maps, boundary=b,
+                                     region=r, fmap=gl, scells=R.scells))
+                end
+            end
+        end
+    end
+    out
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -710,41 +802,39 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     end
     trian = get_triangulation(Us[1])
     D = num_point_dims(trian)         # physical dimension (the cells may be lower-dimensional: manifold, see `GeoTable`)
-    ncells = num_cells(trian)
-    why = different_cells(Us, Vs)
+    why = unsupported_spaces(Us, Vs)
     why === nothing || return gridap_operator(res, jac, U, V, why, SparseMatrixAssembler(U, V), nthreads, cache_aux, linear_maps, jacobian)
-    fields = FieldLayout[]
-    toff, uoff, loc = 0, 0, 0
-    for (su, sv) in zip(Us, Vs)
-        nd = length(testitem(get_cell_dof_ids(sv)))
-        push!(fields, FieldLayout(cell_dof_matrix(sv, nd), cell_dof_matrix(su, nd), toff, uoff, loc, nd, cell_signs(sv, nd);
-                                  field=length(fields) + 1))
-        toff += num_free_dofs(sv)
-        uoff += num_free_dofs(su)
-        loc += nd
+    regions, rmap, nrows = field_regions(Us, Vs)          # regions.jl: one region when every field is on every cell
+    one = !by_regions(regions, length(Us)) && !isempty(regions)   # every field on every cell
+    fields, ndl = one ? (regions[1].fields, regions[1].ndl) : (FieldLayout[], 0)
+    signed = any(r -> any(has_signs, r.fields), regions)
+    if by_regions(regions, length(Us))
+        jacobian === :matrixfree &&
+            throw(ArgumentError("HyperFEMKernels: jacobian = :matrixfree is not available yet for fields on different subdomains (issue #85)"))
+        signed && throw(ArgumentError("HyperFEMKernels: H(div) fields are not available yet for fields on different subdomains (issue #85)"))
     end
     rforms, rfb = capture(res, probes(U, :unknown), probes(V, :test))
     jforms, jfb = capture(jac, probes(U, :unknown), probes(U, :trial), probes(V, :test))
-    check_value_types(Us, Vs, rforms, jforms, jacobian, any(has_signs, fields))   # complex.jl
+    check_value_types(Us, Vs, rforms, jforms, jacobian, signed)   # complex.jl
     rsig, jsig = signature(rforms, rfb), signature(jforms, jfb)   # before compiling: the compile-time fallbacks follow from the structure
     locs = Tuple(fl.loc for fl in fields)
-    colors = color_cells(fields, ncells, toff)
+    colors = color_cells(regions, nrows)
     skel = SkeletonData[]
-    rgroups = compile_groups(rforms, U, locs, D, colors; linear_maps, fallback=rfb, skel, fields, nrows=toff, ndl=loc)
-    jgroups = compile_groups(jforms, U, locs, D, colors, rgroups; linear_maps, fallback=jfb, skel, fields, nrows=toff, ndl=loc)   # tables shared with the residual
+    rgroups = compile_groups(rforms, U, locs, D, colors; linear_maps, fallback=rfb, skel, fields, nrows, ndl, regions, rmap)
+    jgroups = compile_groups(jforms, U, locs, D, colors, rgroups; linear_maps, fallback=jfb, skel, fields, nrows, ndl, regions, rmap)   # tables shared with the residual
     warn_fallback("residual", rfb); warn_fallback("Jacobian", jfb)
     fb = Fallback(Any[t for (t, _) in rfb], Any[t for (t, _) in jfb], SparseMatrixAssembler(U, V))
-    pattern = Sparsity(isempty(fb.jtrians) ? block_spec(jforms, jgroups, length(fields)) : nothing)
-    op = KernelOperator(res, jac, U, V, fields, loc, [Region(fields, loc)], rgroups, jgroups, pattern, colors, nthreads, cache_aux, linear_maps, fb, skel,
-                        any(has_signs, fields), jacobian, rsig, jsig, initial_dirichlet_values(U))
+    pattern = Sparsity(isempty(fb.jtrians) ? block_spec(jforms, jgroups, length(Us), regions) : nothing)
+    op = KernelOperator(res, jac, U, V, fields, ndl, regions, rmap, rgroups, jgroups, pattern, colors, nthreads, cache_aux, linear_maps, fb, skel,
+                        signed, jacobian, rsig, jsig, initial_dirichlet_values(U))
     jacobian === :assembled && build_pattern!(op)
     op
 end
 
 """
-Reason why the fields cannot be compiled together, or `nothing`: every space (trial and test of every field) must be
-defined on the cells of the first one, in the same order (a field whose space lives on another sub-triangulation is
-not supported yet, issue #85). The cells are compared as cells of the background model (the glue of each
+Reason why the fields of a functional cannot be compiled together, or `nothing`: every space must be defined on the
+cells of the first one, in the same order (a functional of fields on different subdomains is summed by Gridap; the
+operator compiles them by regions, `unsupported_spaces`). The cells are compared as cells of the background model (the glue of each
 triangulation), so two triangulation objects over the same cells pass.
 """
 function different_cells(spaces::Vector, nfields::Int)
@@ -754,8 +844,8 @@ function different_cells(spaces::Vector, nfields::Int)
         length(c) == length(ref) && c == ref && continue
         k = (f - 1) % nfields + 1
         what = f > nfields ? "the test space of field $k" : "field $k"
-        return "$what is defined on other cells than field 1 ($(length(c)) and $(length(ref)) cells; a field on a " *
-               "sub-triangulation is not supported yet, see HyperFEMKernels.jl issue #85)"
+        return "$what is defined on other cells than field 1 ($(length(c)) and $(length(ref)) cells): a functional of " *
+               "fields on different subdomains is summed by Gridap"
     end
     nothing
 end
@@ -770,14 +860,14 @@ end
 
 """
 An operator whose residual and Jacobian are assembled entirely by Gridap (hybrid fallback of the whole form, with a
-warning), for spaces the engine cannot compile (`different_cells`): no fields, groups or colours; the sparsity pattern
+warning), for spaces the engine cannot compile (`unsupported_spaces`): no fields, groups or colours; the sparsity pattern
 is Gridap's, built for the forms given.
 """
 function gridap_operator(res, jac, U, V, why::String, assem, nthreads, cache_aux, linear_maps, jacobian)
     fb = Tuple{Any,String}[(:all, why)]
     warn_fallback("residual", fb); warn_fallback("Jacobian", fb)
     sig = signature(Form[], fb)
-    op = KernelOperator(res, jac, U, V, FieldLayout[], 0, Region[], Any[], Any[], Sparsity(nothing), Vector{Int32}[], nthreads, cache_aux,
+    op = KernelOperator(res, jac, U, V, FieldLayout[], 0, Region[], RegionMap(), Any[], Any[], Sparsity(nothing), Vector{Int32}[], nthreads, cache_aux,
                         linear_maps, Fallback(Any[:all], Any[:all], assem), SkeletonData[], false, jacobian, sig, sig,
                         initial_dirichlet_values(U))
     jacobian === :assembled && build_pattern!(op)
@@ -810,9 +900,9 @@ With `cache_aux = true` the auxiliary buffers are shared and never refilled, so 
 them (FE functions, functions of x and other `CellField`s) keeps its first values.
 """
 function update(op::KernelOperator, res, jac)
-    if isempty(op.fields)            # assembled entirely by Gridap (`gridap_operator`): the pattern of the new forms
+    if isempty(op.regions)           # assembled entirely by Gridap (`gridap_operator`): the pattern of the new forms
         bump!(:update_full)
-        why = something(different_cells(field_spaces(op.U), field_spaces(op.V)), "unsupported spaces")
+        why = something(unsupported_spaces(field_spaces(op.U), field_spaces(op.V)), "unsupported spaces")
         return gridap_operator(res, jac, op.U, op.V, why, op.fallback.assem, op.nthreads, op.cache_aux, op.linear_maps, op.jacobian)
     end
     D = num_point_dims(get_triangulation(field_spaces(op.U)[1]))
@@ -833,12 +923,14 @@ function update(op::KernelOperator, res, jac)
             nrows = sum(num_free_dofs, field_spaces(op.V))
             skel = SkeletonData[]
             verify_rebind(rgroups, compile_groups(rforms, op.U, locs, D, op.colors, prev; linear_maps=lm, fallback=copy(rfb), skel,
-                                                  previous_skel=op.skel, fields=op.fields, nrows, ndl=op.ndl), "residual")
+                                                  previous_skel=op.skel, fields=op.fields, nrows, ndl=op.ndl,
+                                                  regions=op.regions, rmap=op.rmap), "residual")
             verify_rebind(jgroups, compile_groups(jforms, op.U, locs, D, op.colors, prev; linear_maps=lm, fallback=copy(jfb), skel,
-                                                  previous_skel=op.skel, fields=op.fields, nrows, ndl=op.ndl), "Jacobian")
+                                                  previous_skel=op.skel, fields=op.fields, nrows, ndl=op.ndl,
+                                                  regions=op.regions, rmap=op.rmap), "Jacobian")
         end
         bump!(:update_fast)
-        return KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, op.regions, rgroups, jgroups, op.pattern, op.colors, op.nthreads, op.cache_aux,
+        return KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, op.regions, op.rmap, rgroups, jgroups, op.pattern, op.colors, op.nthreads, op.cache_aux,
                               op.linear_maps, op.fallback, op.skel, op.signed, op.jacobian, rsig, jsig, op.dvals)
     end
     bump!(:update_full)
@@ -846,9 +938,9 @@ function update(op::KernelOperator, res, jac)
     nrows = sum(num_free_dofs, field_spaces(op.V))
     skel = SkeletonData[]
     rgroups = compile_groups(rforms, op.U, locs, D, op.colors, prev; linear_maps=lm, fallback=rfb, skel, previous_skel=op.skel,
-                             fields=op.fields, nrows, ndl=op.ndl)
+                             fields=op.fields, nrows, ndl=op.ndl, regions=op.regions, rmap=op.rmap)
     jgroups = compile_groups(jforms, op.U, locs, D, op.colors, prev; linear_maps=lm, fallback=jfb, skel, previous_skel=op.skel,
-                             fields=op.fields, nrows, ndl=op.ndl)
+                             fields=op.fields, nrows, ndl=op.ndl, regions=op.regions, rmap=op.rmap)
     warn_fallback("residual", rfb); warn_fallback("Jacobian", jfb)
     fb = Fallback(Any[t for (t, _) in rfb], Any[t for (t, _) in jfb], op.fallback.assem)
     jskel, jskel0 = jacobian_skeletons(skel, jgroups), jacobian_skeletons(op.skel, op.jgroups)
@@ -856,9 +948,9 @@ function update(op::KernelOperator, res, jac)
            length(jskel) == length(jskel0) && all(s -> any(t -> t.trian === s.trian, jskel0), jskel)
     # the pattern is kept when the new forms fit in it (a form that loses a block keeps the matrices the driver
     # allocated); a form that adds a block or cells gets a new pattern
-    spec = isempty(fb.jtrians) ? block_spec(jforms, jgroups, length(op.fields)) : nothing
+    spec = isempty(fb.jtrians) ? block_spec(jforms, jgroups, length(field_spaces(op.U)), op.regions) : nothing
     pattern = same && covers(op.pattern.spec, spec) ? op.pattern : Sparsity(spec)
-    newop = KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, op.regions, rgroups, jgroups, pattern, op.colors, op.nthreads, op.cache_aux,
+    newop = KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, op.regions, op.rmap, rgroups, jgroups, pattern, op.colors, op.nthreads, op.cache_aux,
                            op.linear_maps, fb, skel, op.signed, op.jacobian, rsig, jsig, op.dvals)
     op.jacobian === :assembled && build_pattern!(newop)
     if debug_update()
@@ -876,11 +968,10 @@ function build_pattern!(op::KernelOperator)
     p = op.pattern
     p.A0 === nothing || return p
     bump!(:patterns_built)
-    ncells = num_cells(get_triangulation(field_spaces(op.U)[1]))
     nrows, ncols = sum(num_free_dofs, field_spaces(op.V)), sum(num_free_dofs, field_spaces(op.U))
-    A0, nzpos = sparsity(op.fields, op.ndl, ncells, nrows, ncols, fallback_pattern(op.fallback, op.U, op.V, op.jac);
+    A0, nzpos = sparsity(op.regions, nrows, ncols, fallback_pattern(op.fallback, op.U, op.V, op.jac);
                          skel=jacobian_skeletons(op.skel, op.jgroups), spec=p.spec)
-    p.A0, p.nzpos = A0, [nzpos]                    # the only region
+    p.A0, p.nzpos = A0, nzpos
     p
 end
 
@@ -892,11 +983,25 @@ first use with `jacobian = :matrixfree`.
 """
 sparsity_pattern(op::KernelOperator) = build_pattern!(op).A0::SparseMatrixCSC{Float64,Int}
 
-"Positions of the `ndl × ndl` element Jacobian entries in the nonzeros of the pattern (0 = not stored)."
-nonzero_positions(op::KernelOperator) = only(build_pattern!(op).nzpos)
+"""
+Positions of the `ndl × ndl` element Jacobian entries in the nonzeros of the pattern (0 = not stored). With fields on
+different subdomains there is one matrix per region (not available here).
+"""
+function nonzero_positions(op::KernelOperator)
+    p = build_pattern!(op)
+    by_regions(op.regions, length(field_spaces(op.U))) &&
+        error("HyperFEMKernels: nonzero_positions: the fields live on different subdomains (one matrix of positions per region)")
+    isempty(p.nzpos) ? zeros(Int32, 0, 0) : p.nzpos[1]
+end
 
-function sparsity(fields::Vector{FieldLayout}, ndl::Int, ncells::Int, nrows::Int, ncols::Int, extra=nothing;
-                  skel::Vector{SkeletonData}=SkeletonData[], spec=nothing)
+"Pattern and positions of one set of fields on every cell (`ncells` cells)."
+function sparsity(fields::Vector{FieldLayout}, ndl::Int, ncells::Int, nrows::Int, ncols::Int, extra=nothing; kw...)
+    A0, nzpos = sparsity([Region(fields, ndl)], nrows, ncols, extra; kw...)
+    A0, nzpos[1]
+end
+
+"Global free rows and columns of the local dofs of each cell of a region (`0`: Dirichlet)."
+function cell_dofs(fields::Vector{FieldLayout}, ndl::Int, ncells::Int)
     grow = zeros(Int32, ndl, ncells)
     gcol = zeros(Int32, ndl, ncells)
     for fl in fields, cell in 1:ncells, j in 1:fl.nd
@@ -905,20 +1010,37 @@ function sparsity(fields::Vector{FieldLayout}, ndl::Int, ncells::Int, nrows::Int
         grow[fl.loc+j, cell] = r > 0 ? fl.test_off + r : 0
         gcol[fl.loc+j, cell] = c > 0 ? fl.trial_off + c : 0
     end
+    grow, gcol
+end
+
+"""
+Sparsity pattern of the Jacobian of `regions` (plus the pattern `extra` of the part assembled by Gridap and the facets
+of the skeletons `skel`) and the positions of the element entries of each region in its nonzeros.
+"""
+function sparsity(regions::Vector{Region}, nrows::Int, ncols::Int, extra=nothing;
+                  skel::Vector{SkeletonData}=SkeletonData[], spec=nothing)
     keys = UInt64[]
-    cmask = cell_block_mask(spec, length(fields), ncells)
-    full = cmask === nothing    # every (test, trial) pair of every cell: the plain pattern
-    full ? full_keys!(keys, grow, gcol, ndl, ncells) : block_keys!(keys, cmask, fields, grow, gcol, ncells)
+    dofs = Tuple{Matrix{Int32},Matrix{Int32}}[]
+    fulls = Bool[]
+    for (k, reg) in enumerate(regions)
+        ncells, ndl = region_ncells(reg), reg.ndl
+        grow, gcol = cell_dofs(reg.fields, ndl, ncells)
+        cmask = cell_block_mask(spec, k, length(reg.fields), ncells)
+        full = cmask === nothing    # every (test, trial) pair of every cell: the plain pattern
+        full ? full_keys!(keys, grow, gcol, ndl, ncells) : block_keys!(keys, cmask, reg.fields, grow, gcol, ncells)
+        push!(dofs, (grow, gcol)); push!(fulls, full)
+    end
+    isempty(skel) || length(regions) == 1 || error("HyperFEMKernels: skeleton facets with fields on different subdomains")
     if extra !== nothing   # union with the pattern of the Gridap-assembled part
         rv, cp = rowvals(extra), SparseArrays.getcolptr(extra)
         for c in 1:ncols, p in cp[c]:cp[c+1]-1
             push!(keys, (UInt64(c) << 32) | UInt64(rv[p]))
         end
     end
-    for sd in skel          # coupling between the two cells of every facet
+    for sd in skel          # coupling between the two cells of every facet (one region)
         k = spec === nothing ? nothing : findfirst(x -> x[1] === sd.trian, spec.skel)
         mask = k === nothing ? nothing : spec.skel[k][2]
-        skeleton_keys!(keys, sd, grow, gcol, ndl; fields, mask)
+        skeleton_keys!(keys, sd, dofs[1]..., regions[1].ndl; fields=regions[1].fields, mask)
     end
     sort!(keys)
     unique!(keys)
@@ -935,10 +1057,13 @@ function sparsity(fields::Vector{FieldLayout}, ndl::Int, ncells::Int, nrows::Int
     end
     A0 = SparseMatrixCSC(nrows, ncols, colptr, rowval, zeros(length(keys)))
     for sd in skel
-        skeleton_positions!(sd, grow, gcol, ndl, colptr, rowval)
+        skeleton_positions!(sd, dofs[1]..., regions[1].ndl, colptr, rowval)
     end
-    nzpos = zeros(Int32, ndl * ndl, ncells)
-    cell_positions!(nzpos, grow, gcol, ndl, ncells, colptr, rowval, Val(full))
+    nzpos = Matrix{Int32}[]
+    for (k, reg) in enumerate(regions)
+        ndl, ncells = reg.ndl, region_ncells(reg)
+        push!(nzpos, cell_positions!(zeros(Int32, ndl * ndl, ncells), dofs[k]..., ndl, ncells, colptr, rowval, Val(fulls[k])))
+    end
     A0, nzpos
 end
 
@@ -947,11 +1072,14 @@ Blocks of each cell (`nf² × ncells`): the union of the masks of the triangulat
 overlapping triangulations (volume and boundary, subdomains) add each key once; `nothing` when every block of
 every cell is set (or `spec === nothing`).
 """
-function cell_block_mask(spec, nf::Int, ncells::Int)
+function cell_block_mask(spec, region::Int, nf::Int, ncells::Int)
     spec === nothing && return nothing
     cmask = falses(nf * nf, ncells)
-    for (_, cmap, m) in spec.cells, cell in cmap, k in eachindex(m)
-        m[k] && (cmask[k, cell] = true)
+    for (_, cmap, m, r) in spec.cells
+        r == region || continue
+        for cell in cmap, k in eachindex(m)
+            cell > 0 && m[k] && (cmask[k, cell] = true)    # 0: a cell of another region
+        end
     end
     all(cmask) ? nothing : cmask
 end

@@ -103,34 +103,39 @@ end
     @test c3.res < TOL && c3.jac < TOL
 end
 
-@testset "a field on a sub-triangulation: the whole form is assembled by Gridap (issue #85)" begin
-    model = CartesianDiscreteModel((0, 1, 0, 1), (8, 6))
-    Ω = Triangulation(model); dΩ = Measure(Ω, 4)
-    Ω1 = Triangulation(model, findall([isodd(i) || i > 30 for i in 1:num_cells(Ω)])); dΩ1 = Measure(Ω1, 4)
-    V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=[7]); U = TrialFESpace(V, 1.0)
-    V1 = TestFESpace(Ω1, ReferenceFE(lagrangian, Float64, 2)); U1 = TrialFESpace(V1)
-    X = MultiFieldFESpace([U, U1]); Y = MultiFieldFESpace([V, V1])
-    mk(α) = (((u, p), (v, q)) -> ∫(∇(v) ⋅ ∇(u) - v)dΩ + ∫(q * u + v * p + α * (q * p))dΩ1,
-             ((u, p), (du, dp), (v, q)) -> ∫(∇(v) ⋅ ∇(du))dΩ + ∫(q * du + v * dp + α * (q * dp))dΩ1)
-    op = fallback_op(KernelOperator, mk(0.1)..., X, Y)
+@testset "a field on cells of another dimension (a multiplier on the boundary): the whole form is assembled by Gridap" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1), (6, 4))
+    Ω = Triangulation(model); dΩ = Measure(Ω, 2)
+    Γ = BoundaryTriangulation(model; tags=[7]); dΓ = Measure(Γ, 2)
+    V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1)); U = TrialFESpace(V)
+    M = TestFESpace(Γ, ReferenceFE(lagrangian, Float64, 1)); L = TrialFESpace(M)
+    X = MultiFieldFESpace([U, L]); Y = MultiFieldFESpace([V, M])
+    mk(α) = (((u, λ), (v, μ)) -> ∫(∇(v) ⋅ ∇(u) - v)dΩ + ∫(μ * u + v * λ - α * μ)dΓ,
+             ((u, λ), (du, dλ), (v, μ)) -> ∫(∇(v) ⋅ ∇(du))dΩ + ∫(μ * du + v * dλ)dΓ)
+    op = fallback_op(KernelOperator, mk(1.0)..., X, Y)
     x = randx(X)
-    c = check(mk(0.1)..., X, Y, x; op)
+    c = check(mk(1.0)..., X, Y, x; op)
     @test c.res < TOL && c.jac < TOL
-    op2 = fallback_op(update, op, mk(0.3)...)
-    c2 = check(mk(0.3)..., X, Y, x; op=op2)
+    op2 = fallback_op(update, op, mk(2.0)...)
+    c2 = check(mk(2.0)..., X, Y, x; op=op2)
     @test c2.res < TOL && c2.jac < TOL
-    opm = fallback_op((a...) -> KernelOperator(a...; jacobian=:matrixfree), mk(0.1)..., X, Y)
+    opm = fallback_op((a...) -> KernelOperator(a...; jacobian=:matrixfree), mk(1.0)..., X, Y)
     mf = MatrixFreeJacobian(opm); prepare!(mf, x); dx = randn(length(x))
     @test reldiff(mf * dx, Algebra.jacobian(op, x) * dx) < TOL
-    # as many cells as the first field, but other cells or the same cells in another order: also detected (they gave a
-    # wrong matrix without warning before)
+end
+
+@testset "fields on other cells, or on the same cells in another order: compiled by regions; a functional of them is summed by Gridap (issue #85)" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1), (8, 6))
+    # as many cells as the first field, but other cells or the same cells in another order (they gave a wrong matrix
+    # without warning before the fields were numbered by regions)
     for (c1, c2, cc) in ((1:30, 10:39, 10:30), (1:48, reverse(1:48), 1:48))
         Ωa = Triangulation(model, collect(c1)); Ωb = Triangulation(model, collect(c2)); dΩc = Measure(Triangulation(model, collect(cc)), 4)
         W1 = TestFESpace(Ωa, ReferenceFE(lagrangian, Float64, 1)); W2 = TestFESpace(Ωb, ReferenceFE(lagrangian, Float64, 1))
         Xc = MultiFieldFESpace([TrialFESpace(W1), TrialFESpace(W2)]); Yc = MultiFieldFESpace([W1, W2])
         rc((u, p), (v, q)) = ∫(u * v + q * u + v * p + 2.0 * (q * p) - v)dΩc
         jc(_, (du, dp), (v, q)) = ∫(du * v + q * du + v * dp + 2.0 * (q * dp))dΩc
-        opc = fallback_op(KernelOperator, rc, jc, Xc, Yc)
+        opc = KernelOperator(rc, jc, Xc, Yc)
+        @test isempty(opc.fallback.rtrians) && isempty(opc.fallback.jtrians)
         xc = randx(Xc)
         cc_ = check(rc, jc, Xc, Yc, xc; op=opc)
         @test cc_.res < TOL && cc_.jac < TOL

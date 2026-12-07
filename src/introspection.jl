@@ -54,7 +54,7 @@ function work_summary(op::KernelOperator)
     Dc = num_cell_dims(get_triangulation(field_spaces(op.U)[1]))
     for (kind, gs) in ((:residual, op.rgroups), (:jacobian, op.jgroups)), (i, g) in enumerate(gs)
         domain = g isa SkeletonGroup ? :skeleton : num_cell_dims(g.trian) == Dc ? :volume : :boundary
-        cells = g isa SkeletonGroup ? length(g.facets) : length(g.cellmap)
+        cells = g isa SkeletonGroup ? length(g.facets) : count(!iszero, g.cellmap)
         push!(groups, (kind=kind, group=i, domain=domain, cells=cells, points=g.geo.np, path=g.lin === nothing ? :duals : g.lin isa FactorForm ? :factorised : :linear_maps))
     end
     p = op.pattern
