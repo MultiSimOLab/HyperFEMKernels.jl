@@ -25,9 +25,22 @@ struct FieldLayout
     loc::Int                    # offset of the field in the element vector
     nd::Int
     signs::Matrix{Int8}         # ndofs × ncells, ±1 per cell dof of an H(div) field (`cell_signs`); 0 × 0 if none
+    field::Int                  # index of the field among the fields of the operator (its Dirichlet values in `dvals`)
 end
-FieldLayout(test_ids, trial_ids, test_off, trial_off, loc, nd) = FieldLayout(test_ids, trial_ids, test_off, trial_off, loc, nd, Matrix{Int8}(undef, 0, 0))
+FieldLayout(test_ids, trial_ids, test_off, trial_off, loc, nd, signs=Matrix{Int8}(undef, 0, 0); field::Int) =
+    FieldLayout(test_ids, trial_ids, test_off, trial_off, loc, nd, signs, field)
 has_signs(fl::FieldLayout) = !isempty(fl.signs)
+
+"""
+Numbering of a set of cells on which the same fields are defined: the `FieldLayout` of each field present, in the
+order of the fields of the operator (`loc` counted in the element vector of the region), and the size `ndl` of that
+element vector (the cells themselves are those the layouts are indexed by). The groups of a region gather, assemble and scatter with its numbering (`group_region`). With every field on every
+cell (the only case so far) the operator has a single region, whose numbering is also `op.fields` and `op.ndl`.
+"""
+struct Region
+    fields::Vector{FieldLayout}
+    ndl::Int
+end
 
 "Triangulations assembled by Gridap (`[:all]` = every contribution) and the Gridap assembler."
 struct Fallback
@@ -92,7 +105,11 @@ mutable struct Group{NSV,NSU,PF,TT,AUX,SV,SU,D,NF,LF,JF,UU,RB,GW} <: AbstractGro
     const class::Vector{Int32}           # geometry class of each cell of `ucells`
     const reps::Vector{Int32}            # representative integration cell of each class; the three are empty if not uniform
     const Ke::Matrix{Float64}            # ndl² × number of classes: element matrix of each class in the order of `nzpos`
+    const region::Int                    # region of its cells (`Region`, `op.regions`): numbering and positions it uses
 end
+
+"Numbering (`Region`) of the cells of group `g` in operator `op`."
+@inline group_region(op, g::Group) = @inbounds op.regions[g.region]
 
 """
 Whether group `g` qualifies for a Jacobian assembled from one element matrix per geometry class
@@ -126,7 +143,7 @@ end
 @inline hess_weights(::SlotSpec{NC1,LV1,HV1,HG1,HH1}, ::SlotSpec{NC2,LV2,HV2,HG2,HH2}) where {NC1,LV1,HV1,HG1,HH1,NC2,LV2,HV2,HG2,HH2} = Val{HH1 || HH2}()
 
 function Group(terms::Vector{Term}, trian::Triangulation, Uspaces, locs, D::Int, cellmap, colors, previous=Any[];
-               linear_maps::Bool=true, boundary=nothing)
+               linear_maps::Bool=true, boundary=nothing, region::Int=1)
     pf = PointForm(terms; nf=length(Uspaces))
     ls = vcat(pf.test.leaves, pf.trial.leaves, leaves(terms, :unknown))
     isempty(ls) && error("HyperFEMKernels: integral without unknown, test or trial functions")
@@ -163,7 +180,7 @@ function Group(terms::Vector{Term}, trian::Triangulation, Uspaces, locs, D::Int,
     Ke = zeros(isempty(reps) ? 0 : ndl^2, (Tv === Float64 ? 1 : 2) * length(reps))   # complex: real parts, then imaginary parts
     Group{pf.test.nslots,pf.trial.nslots,typeof(pf),typeof(tables),AUX,typeof(smv),typeof(smu),D,NF,typeof(lin),typeof(geo.Jf),typeof(use),typeof(rb),typeof(work)}(
         pf, lin, NTuple{NF,Int}(locs), tables, use, rb, geo, aux, smv, smu, trian, collect(xq), Ref{Any}(nothing), cellmap, colors,
-        objectid(terms[1].weights), work, ucells, class, reps, Ke)
+        objectid(terms[1].weights), work, ucells, class, reps, Ke, region)
 end
 
 "Geometry classes of a Jacobian group whose integrand reads only test and trial functions and numbers (`is_uniform`); empty otherwise."
@@ -203,7 +220,7 @@ function rebind(g::Group, terms::Vector{Term})
     aux = Tuple(engine_aux(a.array, g.geo, () -> group_columns(g.colors), eachindex(g.cellmap)) for a in pf.aux)
     lin = rebind_lin(g.lin, terms, pf, g.tables, aux)
     typeof(g)(pf, lin, g.locs, g.tables, g.use, g.rb, g.geo, aux, g.smv, g.smu, g.trian, g.xq, g.auxcache, g.cellmap, g.colors, g.wkey, g.work,
-              g.ucells, g.class, g.reps, g.Ke)
+              g.ucells, g.class, g.reps, g.Ke, g.region)
 end
 
 rebind_groups(groups::Vector{Any}, forms::Vector{Form}) = Any[rebind(g, terms_of(g, forms)) for g in groups]
@@ -255,18 +272,18 @@ end
 
 """
 Sparsity pattern of the Jacobian (`A0`, structural zeros) and positions of the element entries in
-its nonzeros (`nzpos`, `ndl² × ncells`). Built at construction with `jacobian = :assembled`; with
+its nonzeros (`nzpos`, per region of the operator: `ndl² × ncells` of the region). Built at construction with `jacobian = :assembled`; with
 `jacobian = :matrixfree` only on first use (an assembled matrix requested through
 `sparsity_pattern`/`jacobian`), so that a purely matrix-free run never allocates it.
 """
 mutable struct Sparsity
     A0::Union{Nothing,SparseMatrixCSC{Float64,Int}}
-    nzpos::Matrix{Int32}
+    nzpos::Vector{Matrix{Int32}}
     spec::Any                    # `BlockSpec` the pattern is built from, or `nothing` (every block on every cell)
     const checked::Vector{NTuple{2,WeakRef}}   # (colptr, rowval) of matrices known to have this pattern (`check_matrix`)
     const lock::ReentrantLock
 end
-Sparsity(spec=nothing) = Sparsity(nothing, zeros(Int32, 0, 0), spec, NTuple{2,WeakRef}[], ReentrantLock())
+Sparsity(spec=nothing) = Sparsity(nothing, Matrix{Int32}[], spec, NTuple{2,WeakRef}[], ReentrantLock())
 
 """
 Check that `A` has the sparsity pattern of `p` (built) before writing its nonzeros through the positions of `p`.
@@ -420,8 +437,9 @@ mutable struct KernelOperator{R,J,US,VS} <: NonlinearOperator   # mutable: passe
     const jac::J
     const U::US
     const V::VS
-    const fields::Vector{FieldLayout}
+    const fields::Vector{FieldLayout}      # numbering of the fields (that of the only region; empty when assembled by Gridap)
     const ndl::Int
+    const regions::Vector{Region}          # numbering of the cells of each region (`Region`; one region: `fields`, `ndl`)
     const rgroups::Vector{Any}
     const jgroups::Vector{Any}
     const pattern::Sparsity                # sparsity pattern and nonzero positions (see `Sparsity`)
@@ -699,7 +717,8 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     toff, uoff, loc = 0, 0, 0
     for (su, sv) in zip(Us, Vs)
         nd = length(testitem(get_cell_dof_ids(sv)))
-        push!(fields, FieldLayout(cell_dof_matrix(sv, nd), cell_dof_matrix(su, nd), toff, uoff, loc, nd, cell_signs(sv, nd)))
+        push!(fields, FieldLayout(cell_dof_matrix(sv, nd), cell_dof_matrix(su, nd), toff, uoff, loc, nd, cell_signs(sv, nd);
+                                  field=length(fields) + 1))
         toff += num_free_dofs(sv)
         uoff += num_free_dofs(su)
         loc += nd
@@ -716,7 +735,7 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     warn_fallback("residual", rfb); warn_fallback("Jacobian", jfb)
     fb = Fallback(Any[t for (t, _) in rfb], Any[t for (t, _) in jfb], SparseMatrixAssembler(U, V))
     pattern = Sparsity(isempty(fb.jtrians) ? block_spec(jforms, jgroups, length(fields)) : nothing)
-    op = KernelOperator(res, jac, U, V, fields, loc, rgroups, jgroups, pattern, colors, nthreads, cache_aux, linear_maps, fb, skel,
+    op = KernelOperator(res, jac, U, V, fields, loc, [Region(fields, loc)], rgroups, jgroups, pattern, colors, nthreads, cache_aux, linear_maps, fb, skel,
                         any(has_signs, fields), jacobian, rsig, jsig, initial_dirichlet_values(U))
     jacobian === :assembled && build_pattern!(op)
     op
@@ -758,7 +777,7 @@ function gridap_operator(res, jac, U, V, why::String, assem, nthreads, cache_aux
     fb = Tuple{Any,String}[(:all, why)]
     warn_fallback("residual", fb); warn_fallback("Jacobian", fb)
     sig = signature(Form[], fb)
-    op = KernelOperator(res, jac, U, V, FieldLayout[], 0, Any[], Any[], Sparsity(nothing), Vector{Int32}[], nthreads, cache_aux,
+    op = KernelOperator(res, jac, U, V, FieldLayout[], 0, Region[], Any[], Any[], Sparsity(nothing), Vector{Int32}[], nthreads, cache_aux,
                         linear_maps, Fallback(Any[:all], Any[:all], assem), SkeletonData[], false, jacobian, sig, sig,
                         initial_dirichlet_values(U))
     jacobian === :assembled && build_pattern!(op)
@@ -819,7 +838,7 @@ function update(op::KernelOperator, res, jac)
                                                   previous_skel=op.skel, fields=op.fields, nrows, ndl=op.ndl), "Jacobian")
         end
         bump!(:update_fast)
-        return KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, rgroups, jgroups, op.pattern, op.colors, op.nthreads, op.cache_aux,
+        return KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, op.regions, rgroups, jgroups, op.pattern, op.colors, op.nthreads, op.cache_aux,
                               op.linear_maps, op.fallback, op.skel, op.signed, op.jacobian, rsig, jsig, op.dvals)
     end
     bump!(:update_full)
@@ -839,7 +858,7 @@ function update(op::KernelOperator, res, jac)
     # allocated); a form that adds a block or cells gets a new pattern
     spec = isempty(fb.jtrians) ? block_spec(jforms, jgroups, length(op.fields)) : nothing
     pattern = same && covers(op.pattern.spec, spec) ? op.pattern : Sparsity(spec)
-    newop = KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, rgroups, jgroups, pattern, op.colors, op.nthreads, op.cache_aux,
+    newop = KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, op.regions, rgroups, jgroups, pattern, op.colors, op.nthreads, op.cache_aux,
                            op.linear_maps, fb, skel, op.signed, op.jacobian, rsig, jsig, op.dvals)
     op.jacobian === :assembled && build_pattern!(newop)
     if debug_update()
@@ -861,7 +880,7 @@ function build_pattern!(op::KernelOperator)
     nrows, ncols = sum(num_free_dofs, field_spaces(op.V)), sum(num_free_dofs, field_spaces(op.U))
     A0, nzpos = sparsity(op.fields, op.ndl, ncells, nrows, ncols, fallback_pattern(op.fallback, op.U, op.V, op.jac);
                          skel=jacobian_skeletons(op.skel, op.jgroups), spec=p.spec)
-    p.A0, p.nzpos = A0, nzpos
+    p.A0, p.nzpos = A0, [nzpos]                    # the only region
     p
 end
 
@@ -874,7 +893,7 @@ first use with `jacobian = :matrixfree`.
 sparsity_pattern(op::KernelOperator) = build_pattern!(op).A0::SparseMatrixCSC{Float64,Int}
 
 "Positions of the `ndl × ndl` element Jacobian entries in the nonzeros of the pattern (0 = not stored)."
-nonzero_positions(op::KernelOperator) = build_pattern!(op).nzpos
+nonzero_positions(op::KernelOperator) = only(build_pattern!(op).nzpos)
 
 function sparsity(fields::Vector{FieldLayout}, ndl::Int, ncells::Int, nrows::Int, ncols::Int, extra=nothing;
                   skel::Vector{SkeletonData}=SkeletonData[], spec=nothing)
@@ -1170,9 +1189,9 @@ end
 
 "Local values of the unknowns of `cell` (free values and Dirichlet values), from position `shift` of `xl`."
 @inline function gather_cell!(xl, fields::Vector{FieldLayout}, x, dvals, cell::Integer, shift::Int=0)
-    for (f, fl) in enumerate(fields)
+    for fl in fields
         off = fl.trial_off
-        dv = dvals[f]
+        dv = dvals[fl.field]
         @inbounds for j in 1:fl.nd
             id = fl.trial_ids[j, cell]
             xl[shift+fl.loc+j] = id > 0 ? x[off+id] : dv[-id]
@@ -1528,9 +1547,10 @@ function run_cells!(kind::Val, b, A, op::KernelOperator, g::AbstractGroup, x, dv
         return uniform_jacobian!(A, op, g, x, dvals)
     end
     auxd = aux_data(op, g)
+    ndl = g isa Group ? group_region(op, g).ndl : op.ndl   # a skeleton group: the fields of the only region
     for color in g.colors
         # tasks of at least WORK_PER_TASK "units" (points × element-matrix entries per cell)
-        work = length(color) * g.geo.np * op.ndl^2
+        work = length(color) * g.geo.np * ndl^2
         nchunks = clamp(work ÷ WORK_PER_TASK[], 1, min(op.nthreads, length(color)))
         if nchunks == 1
             cells!(kind, b, A, op, g, x, dvals, auxd, color, task_buffers(g, kind, op, 1))   # no task: no allocation
@@ -1555,10 +1575,11 @@ is added at the precomputed positions of every cell, in their natural order on t
 function uniform_jacobian!(nzv, op::KernelOperator, g::Group, x, dvals)
     auxd = aux_data(op, g)
     buf = task_buffers(g, Val(:jac), op, 1)
-    ndl, Ke, KeT = op.ndl, g.Ke, buf.KeT
+    reg = group_region(op, g)
+    ndl, Ke, KeT = reg.ndl, g.Ke, buf.KeT
     mm = MATRIX_PRODUCTS[] && buf.Wb !== nothing
     for (k, r) in enumerate(g.reps)
-        gather_cell!(buf.xl, op.fields, x, dvals, g.cellmap[r])
+        gather_cell!(buf.xl, reg.fields, x, dvals, g.cellmap[r])
         if mm
             element_jacobian_mm!(KeT, g, buf.xl, auxd, r, buf.Wb, buf.Bb, buf.Gb, buf.qb)
         else
@@ -1572,7 +1593,7 @@ function uniform_jacobian!(nzv, op::KernelOperator, g::Group, x, dvals)
     # per matrix entry, and the result does not depend on the number of threads. A scatter split into short tasks
     # was measured to slow down the next threaded residual on macOS in some runs (Mac M5 Max, Julia 1.13, 3D Q2
     # 24³, 4 threads: 8.1–8.9 → 11.4–12.5 ms; not reproduced in others), so it is kept on one task
-    scatter_uniform!(nzv, op.pattern.nzpos, g, ndl^2)
+    scatter_uniform!(nzv, op.pattern.nzpos[g.region], g, ndl^2)
     nothing
 end
 
@@ -1615,7 +1636,8 @@ end
 
 function cells!(::Val{K}, b, A, op::KernelOperator, g::Group{NSV,NSU,PF,TT,AUX,SV,SU,D},
                 x, dvals, auxd, cells, buf) where {K,NSV,NSU,PF,TT,AUX,SV,SU,D}
-    ndl = op.ndl
+    reg = group_region(op, g)
+    fields, ndl = reg.fields, reg.ndl
     xl, sg = buf.xl, buf.sg
     signed = op.signed
     if K === :res
@@ -1624,28 +1646,28 @@ function cells!(::Val{K}, b, A, op::KernelOperator, g::Group{NSV,NSU,PF,TT,AUX,S
         mm = MATRIX_PRODUCTS[] && Cb !== nothing
         for cell in cells
             sc = g.cellmap[cell]
-            gather_cell!(xl, op.fields, x, dvals, sc)
-            signed && apply_signs!(xl, cell_signs!(sg, op.fields, sc), ndl)
+            gather_cell!(xl, fields, x, dvals, sc)
+            signed && apply_signs!(xl, cell_signs!(sg, fields, sc), ndl)
             if mm
                 element_residual_mm!(re, g, xl, auxd, cell, Cb, Mb)
             else
                 element_residual!(re, g, xl, auxd, cell)
             end
             signed && apply_signs!(re, sg, ndl)
-            scatter_residual!(b, op.fields, re, sc)
+            scatter_residual!(b, fields, re, sc)
         end
     else
         dNb, KeT = buf.dNb, buf.KeT
         if K === :jac
             nzv = A                                # the nonzeros of the matrix (`jacobian!`)
-            nzpos = op.pattern.nzpos
+            nzpos = op.pattern.nzpos[g.region]
         end
         Wb, Bb, Gb = buf.Wb, buf.Bb, buf.Gb
         mm = MATRIX_PRODUCTS[] && Wb !== nothing
         for cell in cells
             sc = g.cellmap[cell]
-            gather_cell!(xl, op.fields, x, dvals, sc)
-            signed && apply_signs!(xl, cell_signs!(sg, op.fields, sc), ndl)
+            gather_cell!(xl, fields, x, dvals, sc)
+            signed && apply_signs!(xl, cell_signs!(sg, fields, sc), ndl)
             if mm
                 element_jacobian_mm!(KeT, g, xl, auxd, cell, Wb, Bb, Gb, buf.qb)
             else

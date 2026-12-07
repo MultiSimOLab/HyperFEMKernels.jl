@@ -59,7 +59,7 @@ function work_summary(op::KernelOperator)
     end
     p = op.pattern
     built = p.A0 !== nothing
-    pbytes = built ? Base.summarysize(p.A0) + sizeof(p.nzpos) + sum(sd -> sizeof(sd.nzpos), op.skel; init=0) : -1
+    pbytes = built ? Base.summarysize(p.A0) + sum(sizeof, p.nzpos; init=0) + sum(sd -> sizeof(sd.nzpos), op.skel; init=0) : -1
     (groups=groups, fallback_residual=length(op.fallback.rtrians), fallback_jacobian=length(op.fallback.jtrians),
      jacobian=op.jacobian, nnz=built ? nnz(p.A0) : -1, pattern_bytes=pbytes)
 end

@@ -39,11 +39,13 @@ end
 
 function _element_allocations(kind::Symbol, op::KernelOperator, g::Group{NSV,NSU,PF,TT,AUX,SV,SU,D}, x, dvals) where {NSV,NSU,PF,TT,AUX,SV,SU,D}
     auxd = materialize_aux(g, 1)
-    xl = zeros(op.ndl)
-    gather_cell!(xl, op.fields, x, dvals, g.cellmap[1])
+    reg = group_region(op, g)
+    ndl = reg.ndl
+    xl = zeros(ndl)
+    gather_cell!(xl, reg.fields, x, dvals, g.cellmap[1])
     dNb = map(t -> zeros(t.nn, wcols(t)), g.tables)
     if kind === :residual
-        re = zeros(op.ndl)
+        re = zeros(ndl)
         if MATRIX_PRODUCTS[] && contiguous(g)
             Cb, Mb = rm_buffers(g)
             element_residual_mm!(re, g, xl, auxd, 1, Cb, Mb)
@@ -52,7 +54,7 @@ function _element_allocations(kind::Symbol, op::KernelOperator, g::Group{NSV,NSU
         element_residual!(re, g, xl, auxd, 1)
         return @allocated element_residual!(re, g, xl, auxd, 1)
     else
-        KeT = zeros(op.ndl, op.ndl)
+        KeT = zeros(ndl, ndl)
         element_jacobian!(KeT, g, xl, auxd, 1, dNb)
         return @allocated element_jacobian!(KeT, g, xl, auxd, 1, dNb)
     end

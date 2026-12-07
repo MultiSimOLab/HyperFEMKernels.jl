@@ -66,7 +66,7 @@ function KernelFunctional(f, U::FESpace; reduce::Symbol=:sum, nthreads::Int=Thre
     for su in Us
         nd = length(testitem(get_cell_dof_ids(su)))
         ids = cell_dof_matrix(su, nd)
-        push!(fields, FieldLayout(ids, ids, uoff, uoff, loc, nd, cell_signs(su, nd)))
+        push!(fields, FieldLayout(ids, ids, uoff, uoff, loc, nd, cell_signs(su, nd); field=length(fields) + 1))
         uoff += num_free_dofs(su)
         loc += nd
     end
