@@ -231,6 +231,8 @@ end
     op = KernelOperator(res2, jac2, U2, V2; nthreads=1)
     x = randx(U2); b = Algebra.residual(op, x); A = Algebra.jacobian(op, x)
     @test rbytes(b, op, x) == 0 && jbytes(A, op, x) == 0
+    U2.spaces[1] = TrialFESpace(q.V, x -> 1.0 + x[1])                 # a field space replaced: its Dirichlet values are read
+    @test reldiff(Algebra.residual(op, x), Algebra.residual(KernelOperator(res2, jac2, U2, V2; nthreads=1), x)) < 1e-12
     # with threads: a fixed amount per call (the tasks), the same for a mesh 4 × larger
     w = HK.WORK_PER_TASK[]
     HK.WORK_PER_TASK[] = 1                                            # always as many tasks as threads

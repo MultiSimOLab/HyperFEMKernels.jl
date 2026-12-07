@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **`update` and constants.** Integers that are not coefficients (exponents, indices) and booleans are structure:
+  another value takes the full path (no new code is compiled); before, the fast path could keep linear maps without
+  the entries such a value opens, a wrong result without warning (also for a zero integer coefficient). Complex
+  numbers written with integers and integer coefficients are converted to floats when the form is captured, so they
+  stay parameters. A safety net checks on the fast path that the linear maps reproduce every term with the new values
+  and takes the full path when they do not. Multi-field operators read the Dirichlet values of their field spaces
+  without copying the spaces (288 B per assembly with fields of one space type).
+
 - **Linear maps, factorised Jacobians and the matrix-product residual on complex-valued spaces.** The linear-map
   shortcut and the factorised Jacobian are built with complex values (`LinearForm` and `FactorForm` with the value
   type of the spaces; linearity checked with complex random inputs, so a form linear over the reals only does not take

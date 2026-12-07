@@ -93,6 +93,12 @@ The [README](../../README.md) has the short overview.
   (`kr = Ref(2.0); sc(a) = kr[] * a; ∫(sc ∘ (v * u))dΩ`, then `kr[] = 7.0`) — call `update(op, res, jac)`:
   until then the compiled operator may keep the previous value (the linear maps evaluate their coefficients
   when the operator is built or updated), while Gridap reads it at every assembly.
+  The parameters are the real and complex floating-point numbers (and tensors of them); a complex number written
+  with integers (`3im`) is taken as a complex float, and an integer coefficient of an arithmetic operation next to a
+  floating-point value (`3 * (v * u)`) as a real float. Other integers (exponents, indices, arguments of user
+  functions) and booleans are structure: `update` with another value takes the full path, which compiles no new
+  code. The fast path also checks that the linear maps reproduce every term with the new values (a user function that
+  branches on a parameter can move an entry); if not, that `update` takes the full path.
 - **Matrix-free Jacobian.** `MatrixFreeJacobian` applies `J(x)·dx` without assembling, with sum
   factorisation on quadrilaterals and hexahedra; `KernelOperator(…; jacobian = :matrixfree)` hands
   it to a Newton solver and `MatrixFreeSolver` (Krylov.jl) solves the tangent systems on it, with

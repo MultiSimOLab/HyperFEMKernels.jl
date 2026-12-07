@@ -143,6 +143,25 @@ end
     same_as_fresh(update(ops, fs(3)...), fs(3)..., p.U, p.V)
 end
 
+@testset "integers that are not coefficients and booleans are structure; the safety net of the fast path" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1), (3, 3)); Ω = Triangulation(model); dΩ = Measure(Ω, 4)
+    Vv = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, 1); dirichlet_tags="boundary")
+    Uv = TrialFESpace(Vv, VectorValue(0.1, 0.2))
+    pick(a, c) = c > 0 ? a[1] : a[2]                   # a parameter that decides which slots are read
+    sel(a, b) = b ? a[1] : a[2]
+    idx(a, k) = a[k+1]
+    form(f, c) = ((u, v) -> ∫(∇(v) ⊙ ∇(u) + (f ∘ (v, CellField(c, Ω))) * (u ⋅ u))dΩ,
+                  (u, du, v) -> ∫(∇(v) ⊙ ∇(du) + (f ∘ (v, CellField(c, Ω))) * (2 * (u ⋅ du)))dΩ)
+    for (f, a, b, path) in ((pick, 1.0, 2.0, :update_fast), (pick, 1.0, -1.0, :update_full),   # the safety net
+                            (idx, 0, 1, :update_full), (sel, false, true, :update_full))      # structure
+        op = KernelOperator(form(f, a)..., Uv, Vv)
+        HK.reset_counters!()
+        op2 = update(op, form(f, b)...)
+        @test HK.counters()[path] == 1
+        same_as_fresh(op2, form(f, b)..., Uv, Vv)
+    end
+end
+
 @testset "the fast path allocates independently of the mesh size (no tables, no auxiliary buffers)" begin
     bytes = Int[]
     for n in ((4, 3), (16, 12))

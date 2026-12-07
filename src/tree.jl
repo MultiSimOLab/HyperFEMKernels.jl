@@ -88,7 +88,7 @@ function capture(f, args...)
     dc isa DomainContribution || error("HyperFEMKernels: the weak form did not return integrals (got $(typeof(dc)))")
     for (trian, arr) in dc.dict
         try
-            push!(forms, Form(trian, collect_terms(arr, 1.0)))
+            push!(forms, Form(trian, Term[normalise_consts(t) for t in collect_terms(arr, 1.0)]))
         catch err
             err isa InterruptException && rethrow()
             push!(fallback, (trian, sprint(showerror, err)))
@@ -96,6 +96,49 @@ function capture(f, args...)
     end
     forms, fallback
 end
+
+# --- constants: parameters and structure --------------------------------------------------------------------------
+# A parameter is a floating-point number (real or complex) or a tensor of them: `update` changes it on the fast path.
+# Complex integers (`3im`, `im`) are written for convenience and are always complex floats; an integer coefficient
+# (an argument of `+ - * / ⋅ ⊙ ⊗` next to a certainly floating-point operand) is a real float: both are converted when
+# the form is captured (the same value; Julia promotes them so anyway). Any other integer (an exponent, an index, an
+# argument of a user function) and booleans stay as they are and are structure (`node_sig`).
+const FloatLike = Union{AbstractFloat,Complex{<:AbstractFloat}}
+is_parameter(x) = false
+is_parameter(x::FloatLike) = true
+is_parameter(x::MultiValue) = eltype(x) <: FloatLike
+const ARITHMETIC = (+, -, *, /, LinearAlgebra.dot, Gridap.TensorValues.inner, Gridap.TensorValues.outer)
+is_arithmetic(f) = any(g -> g === f, ARITHMETIC)
+"Whether the value of `n` is certainly floating point (an integer next to it in an arithmetic operation is a coefficient)."
+floating(n::Leaf) = true
+floating(n::Const) = is_parameter(n.value)
+floating(n::Aux) = (E = eltype(eltype(n.array)); E <: FloatLike || (E <: MultiValue && eltype(E) <: FloatLike))
+floating(n::Op) = is_arithmetic(n.f) && any(floating, n.args)
+floating(n::Node) = false
+complex_float(v) = v
+complex_float(v::Complex{<:Integer}) = ComplexF64(v)
+complex_float(v::MultiValue{S,<:Complex{<:Integer}}) where {S} = Gridap.TensorValues.change_eltype(typeof(v), ComplexF64)(v.data)
+real_float(v) = v
+real_float(v::Union{Signed,Unsigned}) = Float64(v)
+real_float(v::MultiValue{S,<:Union{Signed,Unsigned}}) where {S} = Gridap.TensorValues.change_eltype(typeof(v), Float64)(v.data)
+"The tree with complex-integer constants as complex floats and integer coefficients as real floats."
+normalise_consts(n::Node) = n
+function normalise_consts(n::Const)
+    v = complex_float(n.value)
+    v === n.value ? n : Const(v)
+end
+function normalise_consts(n::Op)
+    args = Node[normalise_consts(a) for a in n.args]
+    if is_arithmetic(n.f) && any(floating, args)
+        for (i, a) in enumerate(args)
+            a isa Const || continue
+            v = real_float(a.value)
+            v === a.value || (args[i] = Const(v))
+        end
+    end
+    all(((a, b),) -> a === b, zip(args, n.args)) ? n : Op(n.f, args)
+end
+normalise_consts(t::Term) = Term(t.coef, normalise_consts(t.expr), t.weights, t.jacobians)
 
 function collect_terms(a::LazyArray, coef::Float64)
     k = first(a.maps)
@@ -264,7 +307,9 @@ end
 # closures of the operations captured, nodal values of FE functions.
 
 node_sig(n::Leaf) = (:leaf, n.role, n.field, n.deriv, n.T, n.side)
-node_sig(n::Const) = (:const, typeof(n.value))
+# the value of a constant that is not a floating-point parameter (an integer exponent or index, a boolean) is
+# structure: `update` with another value takes the full path (it compiles nothing new: same code, other groups)
+node_sig(n::Const) = is_parameter(n.value) ? (:const, typeof(n.value)) : (:const, typeof(n.value), n.value)
 node_sig(n::Aux) = (:aux, typeof(n.array), aux_identity(n.array))
 node_sig(n::Op) = (:op, typeof(n.f), map(node_sig, n.args)...)
 node_sig(n::Node) = (:other, typeof(n))
