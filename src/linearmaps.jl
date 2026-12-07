@@ -221,11 +221,37 @@ function LinearForm(terms0::Vector{Term}, pf::PointForm, tables, aux::Tuple, old
         typeof(lops) == typeof(ot.lops) && consts == ot.consts && gidx == ot.gidx ||
             error("HyperFEMKernels: the weak form changed its structure (rebinding the linear maps of another structure)")
         coeffs(S) = slot_coeffs(ot.lin, lops, S, nsv, nsu, old.kind, T)
-        push!(maps, map_with_values(old.maps[i], coeffs, ot.types, gidx))
+        m = map_with_values(old.maps[i], coeffs, ot.types, gidx)
+        check_map(m, coeffs, ot.types, gidx, i)
+        push!(maps, m)
         push!(lterms, LinearTerm(ot.lin, lops, consts, ot.types, gidx))
     end
     vals = map_values(maps, coefs)
     LinearForm{F,O,C,ST,AP,typeof(vals),T}(old.state, ops, coefs, maps, old.apply, vals, ex, lterms, old.kind)
+end
+
+"The fast `update` cannot keep the compiled code of a group (`check_map`): `update` takes the full path."
+struct StructureChanged <: Exception
+    why::String
+end
+
+"""
+Safety net of the fast `update`: the map `m` (compiled positions, new values) must reproduce the slot coefficients of
+term `i` on a random input. New parameter values that move an entry out of the compiled positions (a user function
+that branches on a parameter, `c > 0 ? a[1] : a[2]`) or make the term non-linear in its inputs fail with probability
+one, and `update` takes the full path. One evaluation of the term; the random generator of the user is not touched.
+"""
+function check_map(m::SparseMapT{T}, coeffs, types, gidx, i) where {T}
+    isempty(gidx) && return nothing              # constant entries only: their values are the map, nothing to check
+    Sr = with_check_rng(() -> Tuple(rand_value(X) for X in types))
+    direct = coeffs(Sr)
+    mapped = zeros(T, length(direct))
+    for (idx, g, k, v) in m
+        mapped[idx] += g == 0 ? v : v * comp(Sr[findfirst(==(Int(g)), gidx)], Int(k))
+    end
+    err = norm(direct - mapped) / max(norm(direct), 1.0)
+    err <= 1e-12 || throw(StructureChanged("term $i: the linear map on the compiled positions does not reproduce the term (relative $err)"))
+    nothing
 end
 
 "The map `m` (positions kept) with its values re-evaluated: constant entries from zero inputs, the others from unit inputs."
@@ -305,15 +331,9 @@ function random_param(x::MultiValue)
     E <: AbstractFloat && return typeof(x)(Tuple(0.5 + rand() for _ in 1:ncomp(typeof(x))))
     # complex tensors and vectors too: a zero component now must not hide a position that `update` fills later
     E <: Complex{<:AbstractFloat} && return typeof(x)(Tuple(complex(0.5 + rand(), 0.5 + rand()) for _ in 1:ncomp(typeof(x))))
-    E <: Integer && !(E <: Bool) && return typeof(x)(Tuple(c == 0 ? random_param(c) : c for c in x.data))
     x
 end
-# integers (e.g. exponents) are structural and kept, but not a zero: a term multiplied by an integer that is 0 when the
-# operator is built would lose its positions, and `update` with another value would give a wrong result. A zero
-# exponent made random only keeps the group off the linear maps (the result is the same).
-random_param(x::Union{Signed,Unsigned}) = x == 0 ? typeof(x)(rand(2:9)) : x
-random_param(x::Complex{<:Union{Signed,Unsigned}}) = x == 0 ? typeof(x)(rand(2:9), rand(2:9)) : x
-random_param(x) = x            # booleans and other values: structural, kept
+random_param(x) = x            # integers (exponents, indices), booleans: structure (`node_sig`), kept
 
 """
 Generated function (V, S) -> SVector{N}: static application of the sparse maps, with the values of their

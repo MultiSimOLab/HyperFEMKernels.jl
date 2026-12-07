@@ -152,6 +152,10 @@ end
     fs(s) = ((p, q) -> ∫(∇(q) ⋅ ∇(p) + s * (q * p) - q)dΩ, (p, dp, q) -> ∫(∇(q) ⋅ ∇(dp) + s * (q * dp))dΩ)
     c = check(fs(3im)..., U, V, x; op=update(KernelOperator(fs(0im)..., U, V), fs(3im)...))
     @test c.res < TOL && c.jac < TOL
+    fw(w) = ((p, q) -> ∫((w ⋅ ∇(q)) * p - q)dΩ, (p, dp, q) -> ∫((w ⋅ ∇(q)) * dp)dΩ)
+    w2 = VectorValue(1im, 2im)
+    c = check(fw(w2)..., U, V, x; op=update(KernelOperator(fw(VectorValue(0im, 0im))..., U, V), fw(w2)...))
+    @test c.res < TOL && c.jac < TOL
 end
 
 @testset "complex data reduced to real values in a real form equals Gridap" begin
