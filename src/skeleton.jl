@@ -145,8 +145,7 @@ of the facets are already those, one region).
 function SkeletonGroup(terms::Vector{Term}, trian::Triangulation, Up, Um, locp, locm, D::Int, ndl::Int, skel::SkeletonData, cls,
                        previous=Any[]; linear_maps::Bool=true, scells=(nothing, nothing), sidemap=nothing)
     NP, NM = length(Up), length(Um)
-    space_value_type(vcat(collect(Up), collect(Um))) === Float64 ||
-        error("HyperFEMKernels: skeleton integrals of complex-valued spaces are not compiled yet")
+    Tv = space_value_type(vcat(collect(Up), collect(Um)))
     pf = PointForm(terms; nf=NP)                 # the unknown of the minus side follows the NP fields of the plus side
     ls = vcat(pf.test.leaves, pf.trial.leaves, leaves(terms, :unknown))
     isempty(ls) && error("HyperFEMKernels: integral without unknown, test or trial functions")
@@ -172,9 +171,9 @@ function SkeletonGroup(terms::Vector{Term}, trian::Triangulation, Up, Um, locp, 
     aux = Tuple(engine_aux(a.array, geo, () -> eachindex(cls.facets), cls.facets) for a in pf.aux)
     any(a -> a isa StateColumns, aux) && error("HyperFEMKernels: internal variables (KernelState) on a skeleton are not supported yet")
     AUX = Tuple{(Matrix{eltype(eltype(a))} for a in aux)...}
-    lin = linear_maps ? LinearForm(terms, pf, tables, aux, pf.trial.nslots == 0 ? :res : :jac) : nothing
+    lin = linear_maps ? linear_form(terms, pf, tables, aux, pf.trial.nslots == 0 ? :res : :jac, Tv) : nothing
     if lin === nothing && linear_maps && pf.trial.nslots > 0 && FACTORISE[]     # Jacobian not linear in its inputs
-        lin = FactorForm(terms, pf, tables, aux)
+        lin = FactorForm(terms, pf, tables, aux, Tv)
     end
     # colours of the skeleton restricted to the class, in local indices
     pos = zeros(Int32, num_cells(trian))
@@ -184,12 +183,16 @@ function SkeletonGroup(terms::Vector{Term}, trian::Triangulation, Up, Um, locp, 
     colors = [Int32[pos[f] for f in col if pos[f] > 0] for col in skel.colors]
     filter!(!isempty, colors)
     n2 = locs2[end] + ndofs(tables[end])         # ndl of the plus region + ndl of the minus region
-    work = GroupWork((xl=zeros(n2), re=zeros(n2), Wb=map(t -> zeros(t.nn, wcols(t)), tables)),
-                     (xl=zeros(n2), KeT=zeros(n2, n2), Wb=map(t -> zeros(t.nn, wcols(t)), tables)))
+    work = skeleton_work(tables, n2, Tv)
     SkeletonGroup{pf.test.nslots,pf.trial.nslots,typeof(pf),typeof(tables),AUX,typeof(smv),typeof(smu),D,NF2,typeof(lin),typeof(geo.Jf),typeof(use),typeof(work),NP}(
         pf, lin, NTuple{NF2,Int}(locs2), tables, use, geo, geom, aux, smv, smu, trian, cls.key, Ref{Any}(nothing), cls.facets, skel, colors,
         objectid(terms[1].weights), work, sidemap)
 end
+
+"Element buffers of a skeleton class (facet vector of `n2` dofs); on complex spaces those of `complex.jl`."
+skeleton_work(tables, n2::Int, ::Type{Float64}) =
+    GroupWork((xl=zeros(n2), re=zeros(n2), Wb=map(t -> zeros(t.nn, wcols(t)), tables)),
+              (xl=zeros(n2), KeT=zeros(n2, n2), Wb=map(t -> zeros(t.nn, wcols(t)), tables)))
 
 """
     hess_use(g::SkeletonGroup) -> Val{true/false}

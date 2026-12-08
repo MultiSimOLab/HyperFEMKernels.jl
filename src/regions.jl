@@ -197,8 +197,6 @@ function region_skeleton_groups(form::Form, Us, regions::Vector{Region}, rmap::R
                                 skel::Vector{SkeletonData}, previous_skel::Vector{SkeletonData}, nrows::Int, previous;
                                 linear_maps, facet_colors)
     trian = form.trian
-    space_value_type(Us) === Float64 ||       # before any skeleton data is registered (it would enter the pattern)
-        error("HyperFEMKernels: skeleton integrals of complex-valued spaces are not compiled yet")
     glue = Geometry.get_glue(trian, Val(Dc))
     n = num_cells(trian)
     side(g) = begin

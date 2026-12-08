@@ -77,7 +77,7 @@ The [README](../../README.md) has the short overview.
   integrand on real spaces is a clear error when its type can be inferred (a user function whose result type
   depends on the values fails at assembly instead, as on real spaces before). Not yet for complex spaces: the
   matrix-free Jacobian, `KernelFunctional` and H(div) fields wherever they are compiled (clear
-  errors), skeleton integrals (Gridap fallback).
+  errors). Skeleton and interface integrals of complex spaces are compiled point by point.
 - **Cheap updates.** Numbers in the weak form (load factors, time steps, material parameters) are
   run-time parameters: `update(op, res, jac)` with forms of the same structure (same measures,
   operations and constants up to their values, same FE functions, functions of the coordinates of
@@ -346,8 +346,7 @@ update_state!(KernelUpdater(upd), A, F ∘ ∇(uh)', F ∘ ∇(uh⁻)')   # same
   is compiled once per region it crosses, with the fields of the region. A field used on cells where its space is not
   defined is an error when the operator is built. Skeleton and interface integrals between regions are compiled too
   (each side with the fields of its region; a field on a side where it is not defined is zero there, as in Gridap,
-  with a warning); on
-  complex-valued spaces they still go to the Gridap fallback, with a warning. Not yet for them: `jacobian = :matrixfree`, `BlockJacobi`, p-multigrid, H(div) fields and
+  with a warning), also on complex-valued spaces. Not yet for them: `jacobian = :matrixfree`, `BlockJacobi`, p-multigrid, H(div) fields and
   `nonzero_positions` (clear errors); a `KernelFunctional` of them is summed by Gridap (issue #85).
 - p-multigrid for single-field problems; multi-field (u, φ) saddle points need a block smoother and
   are not covered yet (use `LaggedAssembled` with HyperFEM's block preconditioners).

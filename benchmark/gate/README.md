@@ -59,7 +59,7 @@ Jacobian and internal-variable update; five micro forms on 40³ hexahedra; spars
 Helmholtz 3D Q2 with a wavenumber that depends on x on an unstructured copy of 12³ (residual, Jacobian; group
 `complex`, needs a base with complex-valued spaces); three fields on four subdomains of a mapped 2D P2 mesh, real and
 complex (residual, Jacobian); an integral across two of them with an FE function as data plus a boundary integral
-with the normal; the real case with the fluid–structure interfaces between regions; and a frequency sweep with those
+with the normal; the fluid–structure interfaces between regions, real and complex; and a frequency sweep with those
 interfaces (`update` with another wavenumber and the Jacobian, against a new Gridap operator) (group `subdomains`; a
 base without regions assembles them with Gridap). Both
 processes load the cases from the branch, so that they solve the same problems.

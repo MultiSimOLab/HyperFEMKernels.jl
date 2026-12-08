@@ -5,7 +5,8 @@
 # convention), `update` with another wavenumber, no allocations; a complex vector field on triangles (matrix
 # products with interleaved parts, point by point, several cell shapes); complex data reduced to real values in a
 # real form; the linear-map shortcut and the factorised Jacobian with complex values (data, a PML tensor, the
-# linearity guard); and the clear errors and the Gridap fallback of what is not compiled for complex spaces yet.
+# linearity guard); skeleton integrals in one region (interior penalty) and interfaces between fields on different
+# subdomains; and the clear errors of what is not compiled for complex spaces yet.
 
 jac_paths(op) = [g.path for g in HK.work_summary(op).groups if g.kind === :jacobian]
 
@@ -193,11 +194,90 @@ end
     # a complex integrand with real spaces
     Vr = TestFESpace(h.model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags="dirichlet"); Ur = TrialFESpace(Vr, 0.0)
     @test_throws ErrorException KernelOperator(res, jac, Ur, Vr)
-    # a skeleton term: assembled by Gridap (fallback with a warning), equal to Gridap
-    Λ = SkeletonTriangulation(h.model); dΛ = Measure(Λ, 4)
-    ress(p, q) = res(p, q) + ∫((2.0 + 1.0im) * jump(q) * jump(p))dΛ
-    jacs(p, dp, q) = jac(p, dp, q) + ∫((2.0 + 1.0im) * jump(q) * jump(dp))dΛ
-    ops = fallback_op(KernelOperator, ress, jacs, h.U, h.V)
-    c = check(ress, jacs, h.U, h.V, x; op=ops)
+end
+
+nofallback_c(op) = isempty(op.fallback.rtrians) && isempty(op.fallback.jtrians)
+skel_paths(op, kind) = [g.path for g in HK.work_summary(op).groups if g.kind === kind && g.domain === :skeleton]
+
+@testset "complex skeleton in one region (interior penalty) equals Gridap" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1), (4, 4)); dΩ = Measure(Triangulation(model), 4)
+    Λ = SkeletonTriangulation(model); dΛ = Measure(Λ, 4); nΛ = get_normal_vector(Λ)
+    V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2); conformity=:L2, vector_type=Vector{ComplexF64}); U = TrialFESpace(V)
+    cΛ = CellField(x -> 1 + im * x[1], Λ)                               # complex data on the facets
+    a(γ, u, v) = ∫(∇(v) ⋅ ∇(u) - (3.0 + 1im) * (v * u))dΩ +
+        ∫(γ * (jump(v) * jump(u)) - cΛ * (jump(v * nΛ) ⋅ mean(∇(u))) - mean(∇(v)) ⋅ jump(u * nΛ))dΛ
+    # a nonlinear facet term, mean(u)² jump(v) jump(u), and its tangent
+    mk(γ) = ((u, v) -> a(γ, u, v) + ∫((mean(u) * mean(u)) * (jump(v) * jump(u)))dΛ - ∫(v)dΩ,
+             (u, du, v) -> a(γ, du, v) + ∫((mean(u) * mean(u)) * (jump(v) * jump(du)) +
+                                            2.0 * (mean(u) * mean(du)) * (jump(v) * jump(u)))dΛ)
+    x = randn(ComplexF64, num_free_dofs(U))
+    w0 = HK.WORK_PER_TASK[]
+    try
+        for (nt, wpt) in ((1, w0), (4, 1))                              # 4 threads: a task per facet chunk of every colour
+            HK.WORK_PER_TASK[] = wpt
+            op = KernelOperator(mk(10.0 + 2.0im)..., U, V; nthreads=nt)
+            @test nofallback_c(op)
+            c = check(mk(10.0 + 2.0im)..., U, V, x; op)
+            @test c.res < TOL && c.jac < TOL
+            nt == 1 && @test all(a -> a.bytes == 0, HK.allocations(op, x))
+        end
+    finally
+        HK.WORK_PER_TASK[] = w0
+    end
+    # the whole assembly (split, join, scatter) allocates nothing with the facet data cached; the facet Jacobian takes
+    # the factorised path
+    op = KernelOperator(mk(10.0 + 2.0im)..., U, V; nthreads=1, cache_aux=true)
+    @test :factorised in skel_paths(op, :jacobian)
+    b = Algebra.allocate_residual(op, x); A = Algebra.allocate_jacobian(op, x)
+    residual!(b, op, x); jacobian!(A, op, x)
+    @test (@allocated residual!(b, op, x)) == 0 && (@allocated jacobian!(A, op, x)) == 0
+    # a linear facet residual without numbers (a number inside a skeleton integral is data per facet): linear maps
+    rl(u, v) = ∫(∇(v) ⋅ ∇(u))dΩ + ∫(jump(v) * jump(u) + mean(v) * mean(u))dΛ - ∫(v)dΩ
+    jl(u, du, v) = ∫(∇(v) ⋅ ∇(du))dΩ + ∫(jump(v) * jump(du) + mean(v) * mean(du))dΛ
+    opl = KernelOperator(rl, jl, U, V; nthreads=1)
+    @test all(==(:linear_maps), skel_paths(opl, :residual))
+    cl = check(rl, jl, U, V, x; op=opl)
+    @test cl.res < TOL && cl.jac < TOL
+end
+
+@testset "complex interfaces between fields on different subdomains equal Gridap" begin
+    model = simplexify(CartesianDiscreteModel((-1, 1, -1, 1), (12, 12)))
+    Ω = Triangulation(model)
+    r = map(c -> norm(sum(c) / length(c)), get_cell_coordinates(Ω))
+    reg = map(x -> x < 0.3 ? 1 : x < 0.5 ? 2 : x < 0.7 ? 3 : 4, r)    # air, steel, coating, water
+    Tr(ids) = Triangulation(model, [k in ids for k in reg])
+    Ωa, Ωs, Ωc, Ωw, Ωp, Ωu = Tr((1,)), Tr((2,)), Tr((3,)), Tr((4,)), Tr((3, 4)), Tr((2, 3))
+    dΩa, dΩs, dΩc, dΩw = Measure(Ωa, 4), Measure(Ωs, 4), Measure(Ωc, 4), Measure(Ωw, 4)
+    vt = Vector{ComplexF64}
+    Vp = TestFESpace(Ωp, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags="boundary", vector_type=vt)
+    Vu = TestFESpace(Ωu, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2); vector_type=vt)
+    Va = TestFESpace(Ωa, ReferenceFE(lagrangian, Float64, 2); vector_type=vt)
+    Y = MultiFieldFESpace([Vp, Vu, Va]); X = MultiFieldFESpace([TrialFESpace(Vp, 0.0), TrialFESpace(Vu), TrialFESpace(Va)])
+    Γw = InterfaceTriangulation(Ωw, Ωc); nw = get_normal_vector(Γw).⁺; dΓw = Measure(Γw, 4)
+    Γa = InterfaceTriangulation(Ωa, Ωs); na = get_normal_vector(Γa).⁺; dΓa = Measure(Γa, 4)
+    pin = CellField(x -> exp(im * 3.0 * x[1]), Γw)                     # complex data on an interface
+    Bv(k, (p, u, pa), (q, v, qa)) = ∫(∇(q) ⋅ ∇(p) - k * (q * p))dΩw +
+        ∫(∇(q) ⋅ ∇(p) - k * (q * p) + q * (∇ ⋅ u) + (∇ ⋅ v) * p + 0.5 * (ε(v) ⊙ ε(u)))dΩc +
+        ∫(ε(v) ⊙ ε(u) - k * (v ⋅ u))dΩs + ∫(∇(qa) ⋅ ∇(pa) - k * (qa * pa))dΩa
+    Bi(s1, (p, u, pa), (q, v, qa)) = ∫((-s1) * ((u.⁻ ⋅ nw) * q.⁺ + p.⁺ * (v.⁻ ⋅ nw)))dΓw +
+        ∫((-s1) * ((u.⁻ ⋅ na) * qa.⁺ + pa.⁺ * (v.⁻ ⋅ na)))dΓa
+    L(s1, (q, v, qa)) = ∫(s1 * (pin * (v.⁻ ⋅ nw)) - (0.3 + 0.2im) * (pin * q.⁺))dΓw + ∫(qa)dΩa
+    mk(k, s1) = ((x, y) -> Bv(k, x, y) + Bi(s1, x, y) - L(s1, y), (x, dx, y) -> Bv(k, dx, y) + Bi(s1, dx, y))
+    x = randn(ComplexF64, num_free_dofs(X))
+    op = KernelOperator(mk(2.0 + 0.2im, 0.7 - 0.3im)..., X, Y; nthreads=1)
+    @test nofallback_c(op) && length(op.regions) == 4
+    @test all(==(:linear_maps), skel_paths(op, :jacobian))
+    c = check(mk(2.0 + 0.2im, 0.7 - 0.3im)..., X, Y, x; op)
     @test c.res < TOL && c.jac < TOL
+    @test nnz(Algebra.jacobian(op, x)) == nnz(Algebra.jacobian(get_algebraic_operator(FEOperator(mk(2.0 + 0.2im, 0.7 - 0.3im)..., X, Y)), x))
+    @test all(a -> a.bytes == 0, HK.allocations(op, x))
+    HK.reset_counters!()
+    op2 = update(op, mk(2.5 + 0.1im, 1.3 + 0.4im)...)                 # another wavenumber and coupling: fast path
+    @test HK.counters()[:update_fast] == 1 && HK.counters()[:codegen] == 0
+    c2 = check(mk(2.5 + 0.1im, 1.3 + 0.4im)..., X, Y, x; op=op2)
+    @test c2.res < TOL && c2.jac < TOL
+    opd = KernelOperator(mk(2.0 + 0.2im, 0.7 - 0.3im)..., X, Y; nthreads=1, linear_maps=false)   # dual slots
+    @test all(==(:duals), skel_paths(opd, :jacobian))
+    cd = check(mk(2.0 + 0.2im, 0.7 - 0.3im)..., X, Y, x; op=opd)
+    @test cd.res < TOL && cd.jac < TOL
 end
