@@ -73,15 +73,23 @@ struct Fallback
 end
 
 """
-Facets of a skeleton triangulation: the FE-space cells on each side, the facet colouring and the
-positions of the facet matrices (2ndl × 2ndl) in the nonzeros of the global matrix (see `skeleton.jl`).
+Facets of a skeleton triangulation whose plus and minus cells lie in the regions `pair` (one region: `(1, 1)`): the
+cell of each side in its region, the facet colouring and the positions of the facet matrices ((ndl⁺ + ndl⁻)², the
+plus region's dofs first) in the nonzeros of the global matrix (see `skeleton.jl`). With fields on different
+subdomains a skeleton is split by the pair of regions of its facets: the facets of other pairs have cells 0 and are
+in no colour.
 """
 mutable struct SkeletonData
     trian::Triangulation
-    cells::Matrix{Int32}            # 2 × nfacets: cell of the plus and of the minus side
+    cells::Matrix{Int32}            # 2 × nfacets: cell of the plus and of the minus side (in their regions; 0: another pair)
     colors::Vector{Vector{Int32}}   # facets per colour (two facets of a colour share no free test dof)
-    nzpos::Matrix{Int32}            # (2ndl)² × nfacets, filled by `sparsity`
+    nzpos::Matrix{Int32}            # (ndl⁺ + ndl⁻)² × facets of the pair, filled by `sparsity`
+    pair::NTuple{2,Int}             # regions of the plus and of the minus cells
+    slot::Vector{Int32}             # column of `nzpos` of each facet of the skeleton (0: another pair); empty: the facet itself
 end
+SkeletonData(trian, cells, colors, nzpos, pair=(1, 1)) = SkeletonData(trian, cells, colors, nzpos, pair, Int32[])
+"Column of the positions of facet `f` in `sd.nzpos`."
+@inline nzcol(sd::SkeletonData, f::Integer) = isempty(sd.slot) ? Int(f) : Int(@inbounds sd.slot[f])
 
 "A compiled group of terms (volume or boundary cells: `Group`; skeleton facets: `SkeletonGroup`)."
 abstract type AbstractGroup end
@@ -596,14 +604,20 @@ function compile_groups(forms::Vector{Form}, U, locs, D::Int, colors, previous=A
         fgroups = Any[]
         try
             if is_skeleton(form.trian, Dc)
-                several && error("HyperFEMKernels: skeleton and interface integrals with fields on different subdomains are not compiled yet")
+                if several
+                    append!(fgroups, region_skeleton_groups(form, Us, regions, rmap, D, Dc, skel, previous_skel, nrows,
+                                                            previous; linear_maps, facet_colors))
+                    append!(groups, fgroups)
+                    continue
+                end
                 # facets with two cells: the data of the skeleton (cells per facet, colouring) is shared by the
                 # classes of all the forms on it and reused from a previous operator (`update`)
                 k = findfirst(s -> s.trian === form.trian, skel)
                 if k === nothing
                     kp = findfirst(s -> s.trian === form.trian, previous_skel)
                     sd = kp === nothing ? skeleton_data(form.trian, strian, fields, nrows; colored=facet_colors) :
-                         SkeletonData(form.trian, previous_skel[kp].cells, previous_skel[kp].colors, previous_skel[kp].nzpos)
+                         SkeletonData(form.trian, previous_skel[kp].cells, previous_skel[kp].colors, previous_skel[kp].nzpos,
+                                      previous_skel[kp].pair)
                     push!(skel, sd)
                 else
                     sd = skel[k]
@@ -1033,17 +1047,18 @@ function sparsity(regions::Vector{Region}, nrows::Int, ncols::Int, extra=nothing
         full ? full_keys!(keys, grow, gcol, ndl, ncells) : block_keys!(keys, cmask, reg.fields, grow, gcol, ncells)
         push!(dofs, (grow, gcol)); push!(fulls, full)
     end
-    isempty(skel) || length(regions) == 1 || error("HyperFEMKernels: skeleton facets with fields on different subdomains")
     if extra !== nothing   # union with the pattern of the Gridap-assembled part
         rv, cp = rowvals(extra), SparseArrays.getcolptr(extra)
         for c in 1:ncols, p in cp[c]:cp[c+1]-1
             push!(keys, (UInt64(c) << 32) | UInt64(rv[p]))
         end
     end
-    for sd in skel          # coupling between the two cells of every facet (one region)
+    for sd in skel          # coupling between the two cells of every facet
         k = spec === nothing ? nothing : findfirst(x -> x[1] === sd.trian, spec.skel)
-        mask = k === nothing ? nothing : spec.skel[k][2]
-        skeleton_keys!(keys, sd, dofs[1]..., regions[1].ndl; fields=regions[1].fields, mask)
+        mask = k === nothing ? nothing : region_skeleton_mask(spec.skel[k][2], regions, sd.pair)
+        a, b = sd.pair
+        skeleton_keys!(keys, sd, dofs[a]..., dofs[b]..., regions[a].ndl, regions[b].ndl; fields_p=regions[a].fields,
+                       fields_m=regions[b].fields, mask)
     end
     sort!(keys)
     unique!(keys)
@@ -1060,7 +1075,8 @@ function sparsity(regions::Vector{Region}, nrows::Int, ncols::Int, extra=nothing
     end
     A0 = SparseMatrixCSC(nrows, ncols, colptr, rowval, zeros(length(keys)))
     for sd in skel
-        skeleton_positions!(sd, dofs[1]..., regions[1].ndl, colptr, rowval)
+        a, b = sd.pair
+        skeleton_positions!(sd, dofs[a]..., dofs[b]..., regions[a].ndl, regions[b].ndl, colptr, rowval)
     end
     nzpos = Matrix{Int32}[]
     for (k, reg) in enumerate(regions)
@@ -1690,7 +1706,7 @@ function run_cells!(kind::Val, b, A, op::KernelOperator, g::AbstractGroup, x, dv
         return uniform_jacobian!(A, op, g, x, dvals)
     end
     auxd = aux_data(op, g)
-    ndl = g isa Group ? group_region(op, g).ndl : op.ndl   # a skeleton group: the fields of the only region
+    ndl = g isa Group ? group_region(op, g).ndl : op.regions[g.skel.pair[1]].ndl   # a skeleton group: its plus region
     for color in g.colors
         # tasks of at least WORK_PER_TASK "units" (points × element-matrix entries per cell)
         work = length(color) * g.geo.np * ndl^2

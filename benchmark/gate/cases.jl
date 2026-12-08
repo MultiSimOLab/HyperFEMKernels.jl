@@ -302,6 +302,28 @@ function group_subdomains()
         rng = MersenneTwister(1)
         x = Tv === Float64 ? randn(rng, num_free_dofs(X)) : complex.(randn(rng, num_free_dofs(X)), randn(rng, num_free_dofs(X)))
         assembly_cases!(prefix, res, jac, X, Y, x)
+        if Tv === Float64                          # fluid–structure interfaces water|coating and air|steel
+            Γw = InterfaceTriangulation(Ωw, Ωc); nw = get_normal_vector(Γw).⁺; dΓw = Measure(Γw, 4)
+            Γa = InterfaceTriangulation(Ωa, Ωs); na = get_normal_vector(Γa).⁺; dΓa = Measure(Γa, 4)
+            Bi((p, u, pa), (q, v, qa)) = B((p, u, pa), (q, v, qa)) +
+                ∫((u.⁻ ⋅ nw) * q.⁺ + p.⁺ * (v.⁻ ⋅ nw))dΓw + ∫((u.⁻ ⋅ na) * qa.⁺ + pa.⁺ * (v.⁻ ⋅ na))dΓa
+            assembly_cases!("subdomains_if", (x, y) -> Bi(x, y) - ∫(y[3])dΩa, (x, dx, y) -> Bi(dx, y), X, Y, x)
+            # frequency sweep with the interfaces: a new wavenumber (`update`, fast path) and the Jacobian, against a new
+            # Gridap operator
+            Bk(k2, (p, u, pa), (q, v, qa)) = ∫((A ⋅ ∇(p)) ⋅ ∇(q) - k2 * (q * p))dΩw +
+                ∫(∇(q) ⋅ ∇(p) - k2 * (q * p) + q * (∇ ⋅ u) + (∇ ⋅ v) * p + 0.5 * (ε(v) ⊙ ε(u)))dΩc +
+                ∫(2.0 * ((∇ ⋅ v) * (∇ ⋅ u)) + ε(v) ⊙ ε(u) - k2 * (v ⋅ u))dΩs + ∫(∇(qa) ⋅ ∇(pa) - k2 * (qa * pa))dΩa
+            Bki(k2, (p, u, pa), (q, v, qa)) = Bk(k2, (p, u, pa), (q, v, qa)) +
+                ∫((u.⁻ ⋅ nw) * q.⁺ + p.⁺ * (v.⁻ ⋅ nw))dΓw + ∫((u.⁻ ⋅ na) * qa.⁺ + pa.⁺ * (v.⁻ ⋅ na))dΓa
+            fk(k2) = ((x, y) -> Bki(k2, x, y) - ∫(y[3])dΩa, (x, dx, y) -> Bki(k2, dx, y))
+            sop = Ref(KernelOperator(fk(2.0)..., X, Y)); As = allocate_jacobian(sop[], x); kk = Ref(2.0); kg = Ref(2.0)
+            gA = allocate_jacobian(get_algebraic_operator(FEOperator(fk(2.0)..., X, Y)), x)
+            other(k) = k == 2.0 ? 2.5 : 2.0      # alternate between two wavenumbers (values not compared)
+            add!("subdomains_sweep/update_jacobian", :call,
+                 () -> (kg[] = other(kg[]); jacobian!(gA, get_algebraic_operator(FEOperator(fk(kg[])..., X, Y)), x)),
+                 () -> (kk[] = other(kk[]); sop[] = HyperFEMKernels.update(sop[], fk(kk[])...); jacobian!(As, sop[], x));
+                 info=op_info(sop[]))
+        end
         if Tv === Float64                          # p free on the boundary: the boundary integral reaches its dofs
             Vp2 = TestFESpace(Ωp, ReferenceFE(lagrangian, Float64, 2))
             Y2 = MultiFieldFESpace([Vp2, Vu, Va]); X2 = MultiFieldFESpace([TrialFESpace(Vp2), TrialFESpace(Vu), TrialFESpace(Va)])

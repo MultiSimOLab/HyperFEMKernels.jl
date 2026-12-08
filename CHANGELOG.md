@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Interfaces between fields on different subdomains.** Skeleton and interface integrals whose facets join two
+  regions (a fluid–structure interface with the pressure on one side and the displacement on the other) are compiled:
+  the facets are grouped by the pair of regions of their cells, the element vector holds the fields of the plus
+  region and then those of the minus region, and each side of the integrand is numbered with the fields of its
+  region. A field on a side where its space is not defined is zero there, as in Gridap (`jump(s)` on the boundary of
+  the subdomain of `s` is `±s`, `mean(s)` is `s/2`), with a warning once per field and side. Real spaces; on complex
+  spaces they still go to the Gridap fallback. Submarine-like 2D problem (313 449 dofs, Mac M5 Max, Julia 1.13,
+  `HFK_UNIFORM_CELLS=0`), with the interfaces: Jacobian 146 ms (Gridap 752 ms) with 1 thread. Performance gate: cases `subdomains_if` (interfaces) and `subdomains_sweep` (`update` with
+  another wavenumber and the Jacobian).
+
 - **Auxiliary data filled only on the cells of each group.** FE functions and Gridap arrays used as data (a normal,
   a previous state) are evaluated only on the cells (or faces) the group integrates: a boundary integral split into
   classes of faces, or an integral across several regions, no longer fills every cell of its triangulation for each
@@ -12,7 +22,7 @@
   each, or the same cells in another order) is compiled: the cells are grouped into regions with the same set of
   fields, each region with its own numbering, element size and nonzero positions, and each integral is compiled once
   per region it crosses, with the fields of that region (the integrand renumbered). Volume and boundary integrals, real
-  and complex; integrals on skeletons and interfaces between regions still go to the Gridap fallback, with a warning.
+  and complex (integrals on skeletons and interfaces between regions: next entry).
   A field used on cells where its space is not defined is an error at construction; `jacobian = :matrixfree`, H(div)
   fields and `nonzero_positions` give clear errors with several regions. With every field on every cell nothing
   changes (one region). Submarine-like 2D problem, P2 triangles, 313 449 dofs, three fields on four regions (Mac,

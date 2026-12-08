@@ -312,7 +312,7 @@ function apply_cells!(y, gds::Tuple{GroupData{D},GroupData{D}}, tps, g::Skeleton
     np = g.geo.np
     ndl = op.ndl
     gp = gds[1]
-    gdsides = side_tuple(gds[1], gds[2], Val(NF2))
+    gdsides = side_tuple(gds[1], gds[2], Val(NF2), nplus(g))
     for lf in lfacets
         f = g.facets[lf]
         cp, cm = g.skel.cells[1, f], g.skel.cells[2, f]
