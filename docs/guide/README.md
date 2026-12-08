@@ -341,10 +341,12 @@ update_state!(KernelUpdater(upd), A, F ∘ ∇(uh)', F ∘ ∇(uh⁻)')   # same
 - Second derivatives of Lagrangian fields in cell, boundary and skeleton integrals and in the matrix-free
   Jacobian (dense weights; sum factorisation is used for the fields without Hessian terms). `∇∇` of
   Raviart–Thomas fields goes to the Gridap fallback; third derivatives too.
-- Multi-field spaces whose fields are all defined on the same cells, in the same order. A field whose space
-  lives on other cells (e.g. a potential only in the solid) sends the whole form, or the whole `KernelFunctional`,
-  to the Gridap fallback, with a warning (issue #85). Integrals on subdomains of fields defined on the whole mesh
-  are compiled.
+- Multi-field spaces whose fields live on different cells (e.g. a pressure in the fluid and a displacement in the
+  solid, each on its sub-triangulation): the cells are grouped into regions with the same fields, and each integral
+  is compiled once per region it crosses, with the fields of the region. A field used on cells where its space is not
+  defined is an error when the operator is built. Not yet for them: integrals on skeletons and interfaces (they go to
+  the Gridap fallback, with a warning), `jacobian = :matrixfree`, `BlockJacobi`, p-multigrid, H(div) fields and
+  `nonzero_positions` (clear errors); a `KernelFunctional` of them is summed by Gridap (issue #85).
 - p-multigrid for single-field problems; multi-field (u, φ) saddle points need a block smoother and
   are not covered yet (use `LaggedAssembled` with HyperFEM's block preconditioners).
 - Shared-memory parallelism (threads). Distributed runs with GridapDistributed and GPU execution

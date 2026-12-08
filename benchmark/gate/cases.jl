@@ -270,8 +270,38 @@ function group_complex()
     assembly_cases!("helmholtz_c", res, jac, U, V, complex.(randn(rng, num_free_dofs(U)), randn(rng, num_free_dofs(U))))
 end
 
+# --- fields on different subdomains (issue #85): submarine-like 2D on P2 triangles, three fields on four regions ------
+# (p on water + coating, u on steel + coating, pa on air; rings by the radius of the cell centroid), volume integrals and
+# an anisotropic tensor of x on the water; real and complex. A base without regions assembles it with Gridap.
+function group_subdomains()
+    model = simplexify(CartesianDiscreteModel((-1, 1, -1, 1), (64, 64)))
+    Ω = Triangulation(model)
+    r = map(c -> norm(sum(c) / length(c)), get_cell_coordinates(Ω))
+    reg = map(x -> x < 0.35 ? 1 : x < 0.45 ? 2 : x < 0.55 ? 3 : 4, r)           # air, steel, coating, water
+    Tr(ids) = Triangulation(model, [k in ids for k in reg])
+    Ωa, Ωs, Ωc, Ωw, Ωp, Ωu = Tr((1,)), Tr((2,)), Tr((3,)), Tr((4,)), Tr((3, 4)), Tr((2, 3))
+    dΩa, dΩs, dΩc, dΩw = Measure(Ωa, 4), Measure(Ωs, 4), Measure(Ωc, 4), Measure(Ωw, 6)
+    for (prefix, Tv, s) in (("subdomains_r", Float64, 1.0), ("subdomains_c", ComplexF64, 1.0 + 0.1im))
+        A = CellField(x -> (er = x / norm(x); P = er ⊗ er; g = 1 + s * norm(x); (1 / g) * P + g * (one(P) - P)), Ωw)
+        vt = Vector{Tv}
+        Vp = TestFESpace(Ωp, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags="boundary", vector_type=vt)
+        Vu = TestFESpace(Ωu, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2); vector_type=vt)
+        Va = TestFESpace(Ωa, ReferenceFE(lagrangian, Float64, 2); vector_type=vt)
+        Y = MultiFieldFESpace([Vp, Vu, Va]); X = MultiFieldFESpace([TrialFESpace(Vp, 0.0), TrialFESpace(Vu), TrialFESpace(Va)])
+        k = 2.0 * s
+        B((p, u, pa), (q, v, qa)) = ∫((A ⋅ ∇(p)) ⋅ ∇(q) - k * (q * p))dΩw +
+            ∫(∇(q) ⋅ ∇(p) - k * (q * p) + q * (∇ ⋅ u) + (∇ ⋅ v) * p + 0.5 * (ε(v) ⊙ ε(u)))dΩc +
+            ∫(2.0 * ((∇ ⋅ v) * (∇ ⋅ u)) + ε(v) ⊙ ε(u) - k * (v ⋅ u))dΩs + ∫(∇(qa) ⋅ ∇(pa) - k * (qa * pa))dΩa
+        res(x, y) = B(x, y) - ∫(y[3])dΩa
+        jac(x, dx, y) = B(dx, y)
+        rng = MersenneTwister(1)
+        x = Tv === Float64 ? randn(rng, num_free_dofs(X)) : complex.(randn(rng, num_free_dofs(X)), randn(rng, num_free_dofs(X)))
+        assembly_cases!(prefix, res, jac, X, Y, x)
+    end
+end
+
 include(joinpath(@__DIR__, "groups.jl"))
 const GROUPS = [("sims", group_sims), ("em", group_em), ("visco", group_visco), ("forms", group_forms),
                 ("pattern", group_pattern), ("aorta_p1p1", group_aorta_p1p1), ("aorta_p2p1", group_aorta_p2p1),
-                ("hmre_vacuum_2d", group_hmre2d), ("complex", group_complex)]
+                ("hmre_vacuum_2d", group_hmre2d), ("complex", group_complex), ("subdomains", group_subdomains)]
 @assert [g for (g, _) in GROUPS] == GROUP_NAMES

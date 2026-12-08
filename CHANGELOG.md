@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Fields on different subdomains.** A multi-field space whose fields live on different cells (a sub-triangulation
+  each, or the same cells in another order) is compiled: the cells are grouped into regions with the same set of
+  fields, each region with its own numbering, element size and nonzero positions, and each integral is compiled once
+  per region it crosses, with the fields of that region (the integrand renumbered). Volume and boundary integrals, real
+  and complex; integrals on skeletons and interfaces between regions still go to the Gridap fallback, with a warning.
+  A field used on cells where its space is not defined is an error at construction; `jacobian = :matrixfree`, H(div)
+  fields and `nonzero_positions` give clear errors with several regions. With every field on every cell nothing
+  changes (one region). Submarine-like 2D problem, P2 triangles, 313 449 dofs, three fields on four regions (Mac,
+  Julia 1.13, `HFK_UNIFORM_CELLS=0` as on an unstructured mesh), volume integrals: Jacobian 140 ms (Gridap 711 ms) with 1 thread, 38 ms (706 ms) with 4; complex
+  206 ms (1069 ms) and 56 ms (1069 ms). A group `subdomains` in the performance gate (issue #85).
+
 - **`update` and constants.** Integers that are not coefficients (exponents, indices) and booleans are structure:
   another value takes the full path (the compiled kernels are reused); before, the fast path could keep linear maps without
   the entries such a value opens, a wrong result without warning (also for a zero integer coefficient). Complex

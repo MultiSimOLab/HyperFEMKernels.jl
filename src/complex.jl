@@ -503,11 +503,12 @@ function _element_allocations(kind::Symbol, op::KernelOperator, g::SplitGroup, x
     auxd = materialize_aux(g, 1)
     reg = group_region(op, g)
     buf = SplitWork(g.tables, g.smv, g.smu, g.geo.np, reg.ndl, kind === :residual ? :res : :jac, g.rb)
-    gather_split!(buf, reg.fields, x, dvals, g.cellmap[1])
+    c1 = Int(first(first(g.colors)))
+    gather_split!(buf, reg.fields, x, dvals, g.cellmap[c1])
     if kind === :residual
-        element_residual_cplx!(buf, g, auxd, 1)
-        return @allocated element_residual_cplx!(buf, g, auxd, 1)
+        element_residual_cplx!(buf, g, auxd, c1)
+        return @allocated element_residual_cplx!(buf, g, auxd, c1)
     end
-    element_jacobian_cplx!(buf, g, auxd, 1)
-    @allocated element_jacobian_cplx!(buf, g, auxd, 1)
+    element_jacobian_cplx!(buf, g, auxd, c1)
+    @allocated element_jacobian_cplx!(buf, g, auxd, c1)
 end

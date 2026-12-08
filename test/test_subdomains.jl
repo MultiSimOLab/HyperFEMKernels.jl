@@ -82,3 +82,87 @@ end
     @test reldiff(Algebra.residual(op, x), Algebra.residual(gridap_op((; res, jac, U, V)), x)) < TOL
     @test reldiff(Algebra.jacobian(op, x), Algebra.jacobian(gridap_op((; res, jac, U, V)), x)) < TOL
 end
+
+@testset "fields on different subdomains: regions, an integral across two of them, update and errors (issue #85)" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1), (8, 6))
+    Ω = Triangulation(model); dΩ = Measure(Ω, 4)
+    Ω1 = Triangulation(model, findall([isodd(i) || i > 30 for i in 1:num_cells(Ω)])); dΩ1 = Measure(Ω1, 4)
+    V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=[7]); U = TrialFESpace(V, 1.0)
+    V1 = TestFESpace(Ω1, ReferenceFE(lagrangian, Float64, 2)); U1 = TrialFESpace(V1)
+    X = MultiFieldFESpace([U, U1]); Y = MultiFieldFESpace([V, V1])
+    mk(α) = (((u, p), (v, q)) -> ∫(∇(v) ⋅ ∇(u) - v)dΩ + ∫(q * u + v * p + α * (q * p))dΩ1,
+             ((u, p), (du, dp), (v, q)) -> ∫(∇(v) ⋅ ∇(du))dΩ + ∫(q * du + v * dp + α * (q * dp))dΩ1)
+    x = randx(X; scale=1.0)
+    for nt in (1, 4)
+        op = KernelOperator(mk(0.1)..., X, Y; nthreads=nt)
+        @test nofallback_sub(op) && length(op.regions) == 2
+        c = check(mk(0.1)..., X, Y, x; op)
+        @test c.res < TOL && c.jac < TOL
+        if nt == 1
+            b = allocate_residual(op, x); A = allocate_jacobian(op, x)
+            residual!(b, op, x); jacobian!(A, op, x)
+            @test (@allocated residual!(b, op, x)) == 0 && (@allocated jacobian!(A, op, x)) == 0
+        end
+    end
+    op = KernelOperator(mk(0.1)..., X, Y)
+    HK.reset_counters!()
+    op2 = HK.update(op, mk(0.3)...)                 # another coefficient: fast path, same pattern
+    @test HK.counters().update_fast == 1 && op2.pattern === op.pattern
+    c = check(mk(0.3)..., X, Y, x; op=op2)
+    @test c.res < TOL && c.jac < TOL
+    @test_throws HK.FieldNotDefined KernelOperator(((u, p), (v, q)) -> ∫(p * q)dΩ, ((u, p), (du, dp), (v, q)) -> ∫(dp * q)dΩ, X, Y)
+    @test_throws ArgumentError KernelOperator(mk(0.1)..., X, Y; jacobian=:matrixfree)
+    @test_throws ErrorException HK.nonzero_positions(op)
+    @test all(a -> a.bytes == 0, HK.allocations(op, x))          # the sample cell of each group is one of its region
+    # a field whose space has no cells (a part of a distributed mesh without that subdomain): in no region, the other
+    # fields compiled; using it where it has no cells is an error
+    Ω0 = Triangulation(model, Int[])
+    V0 = TestFESpace(Ω0, ReferenceFE(lagrangian, Float64, 1)); U0 = TrialFESpace(V0)
+    r0(u, v) = ∫(∇(v) ⋅ ∇(u) - v)dΩ
+    j0(u, du, v) = ∫(∇(v) ⋅ ∇(du))dΩ
+    for (Xe, Ye, re, je) in ((MultiFieldFESpace([U, U0]), MultiFieldFESpace([V, V0]), ((u, p), (v, q)) -> r0(u, v), ((u, p), (du, dp), (v, q)) -> j0(u, du, v)),
+                             (MultiFieldFESpace([U0, U]), MultiFieldFESpace([V0, V]), ((p, u), (q, v)) -> r0(u, v), ((p, u), (dp, du), (q, v)) -> j0(u, du, v)))
+        ope = KernelOperator(re, je, Xe, Ye)
+        @test nofallback_sub(ope)
+        ce = check(re, je, Xe, Ye, randx(Xe; scale=1.0); op=ope)
+        @test ce.res < TOL && ce.jac < TOL
+    end
+    @test_throws HK.FieldNotDefined KernelOperator(((u, p), (v, q)) -> ∫(∇(v) ⋅ ∇(u) + p * q)dΩ, ((u, p), (du, dp), (v, q)) -> ∫(∇(v) ⋅ ∇(du) + dp * q)dΩ,
+                                                   MultiFieldFESpace([U, U0]), MultiFieldFESpace([V, V0]))
+end
+
+@testset "three fields on four regions, volume and boundary integrals, real and complex (issue #85)" begin
+    model = simplexify(CartesianDiscreteModel((-1, 1, -1, 1), (8, 8)))
+    Ω = Triangulation(model)
+    r = map(c -> norm(sum(c) / length(c)), get_cell_coordinates(Ω))
+    reg = map(x -> x < 0.35 ? 1 : x < 0.55 ? 2 : x < 0.7 ? 3 : 4, r)          # air, solid, coating, water
+    Tr(ids) = Triangulation(model, [k in ids for k in reg])
+    Ωa, Ωs, Ωc, Ωw, Ωp, Ωu = Tr((1,)), Tr((2,)), Tr((3,)), Tr((4,)), Tr((3, 4)), Tr((2, 3))
+    Γ = BoundaryTriangulation(model; tags="boundary")                       # in the water
+    dΩa, dΩs, dΩc, dΩw, dΩp, dΓ = Measure(Ωa, 4), Measure(Ωs, 4), Measure(Ωc, 4), Measure(Ωw, 4), Measure(Ωp, 4), Measure(Γ, 4)
+    g(x) = 1 + x[1]^2
+    for Tv in (Float64, ComplexF64)
+        vt = Vector{Tv}
+        Vp = TestFESpace(Ωp, ReferenceFE(lagrangian, Float64, 2); vector_type=vt)
+        Vu = TestFESpace(Ωu, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2); vector_type=vt)
+        Va = TestFESpace(Ωa, ReferenceFE(lagrangian, Float64, 1); vector_type=vt)
+        Y = MultiFieldFESpace([Vp, Vu, Va]); X = MultiFieldFESpace([TrialFESpace(Vp), TrialFESpace(Vu), TrialFESpace(Va)])
+        B(k, (p, u, pa), (q, v, qa)) = ∫(∇(q) ⋅ ∇(p) - k * (q * p))dΩw + ∫(0.5 * (q * p))dΩp +
+            ∫(∇(q) ⋅ ∇(p) + q * (∇ ⋅ u) + (∇ ⋅ v) * p + ε(v) ⊙ ε(u))dΩc + ∫(ε(v) ⊙ ε(u) - k * (v ⋅ u))dΩs +
+            ∫(∇(qa) ⋅ ∇(pa) - k * (qa * pa))dΩa + ∫(g * (q * p))dΓ
+        mk(k) = ((x, y) -> B(k, x, y) - ∫(y[3])dΩa, (x, dx, y) -> B(k, dx, y))
+        k1, k2 = Tv === Float64 ? (1.5, 2.5) : (1.5 + 0.2im, 2.5 - 0.1im)
+        x = Tv.(randx(X; scale=1.0)) .+ (Tv === Float64 ? 0 : im) .* randx(X; scale=1.0)
+        op = KernelOperator(mk(k1)..., X, Y)
+        @test nofallback_sub(op) && length(op.regions) == 4
+        c = check(mk(k1)..., X, Y, x; op)
+        @test c.res < TOL && c.jac < TOL
+        gop = get_algebraic_operator(FEOperator(mk(k1)..., X, Y))
+        @test nnz(Algebra.jacobian(op, x)) == nnz(Algebra.jacobian(gop, x))
+        HK.reset_counters!()
+        op2 = HK.update(op, mk(k2)...)
+        @test HK.counters().update_fast == 1
+        c2 = check(mk(k2)..., X, Y, x; op=op2)
+        @test c2.res < TOL && c2.jac < TOL
+    end
+end
