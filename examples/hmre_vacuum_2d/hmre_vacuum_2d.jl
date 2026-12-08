@@ -8,7 +8,7 @@
 # Perez-Garcia, Ortigosa, Martinez-Frutos, Garcia-Gonzalez, Advanced Materials), with the same weak forms,
 # models, boundary conditions and stepping. Changes: no DrWatson (mesh from test/models, output to
 # results/), the setup wrapped in a function so that it can be built for each backend, and the drivers
-# built with `backend` (HyperFEM branch kernel-backend). The Dirichlet conditions are written through
+# built with `backend` (HyperFEM 0.4). The Dirichlet conditions are written through
 # BoundaryConditions, and the solid–vacuum coupling prescribes the state of the solid on the interface,
 # BoundaryCondition("Interface", Coupling(StageBlend(uh_solid⁻, uh_solid⁺))), a function of the stage parameter
 # of the solver whose nodes are located in the mesh of the solid once (HyperFEM branch mesh-transfer; before it,

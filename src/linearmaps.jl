@@ -42,8 +42,9 @@ end
 "Sparse linear map: target slot index (linear in R or T), global input index, component, value (`Float64`, or `ComplexF64` on complex spaces)."
 const SparseMapT{T} = Vector{Tuple{Int32,Int32,Int32,T}}
 const SparseMap = SparseMapT{Float64}
-debug_linear() = get(ENV, "HFK_DEBUG_LINEAR", "0") == "1"    # read at run time (when an operator is built)
-_nolin(why) = (debug_linear() && println("HyperFEMKernels: linear-map shortcut not used: ", why); nothing)
+debug_linear() = env_flag("HFK_DEBUG_LINEAR", false)    # read at run time (when an operator is built)
+_nolin(why, kind=nothing) = (debug_linear() && println("HyperFEMKernels: linear-map shortcut not used",
+                                                        kind === nothing ? "" : kind === :res ? " (residual)" : " (Jacobian)", ": ", why); nothing)
 
 "One additive term of a linear form: its generated slot function with the data to re-evaluate its map."
 struct LinearTerm
@@ -155,7 +156,7 @@ spaces: `Float64`, or `ComplexF64` (complex map values and inputs, linearity che
 function LinearForm(terms0::Vector{Term}, pf::PointForm, tables, aux::Tuple, kind::Symbol, ::Type{T}=Float64) where {T}
     terms, inputs, term_inputs, ex, ops = linear_parts(terms0, pf)
     coefs = Tuple(t.coef for t in terms)
-    all(t -> dependent(t.expr), terms) || return _nolin("a term does not depend on test/trial functions")
+    all(t -> dependent(t.expr), terms) || return _nolin("a term does not depend on test/trial functions", kind)
     state = generated(ex)
     # concrete types of the inputs: evaluate once on sample data (small random state, first cell)
     FVs = map(t -> map(X -> 0.01 * rand_value(X), sample_types(t, T)), tables)
@@ -163,12 +164,12 @@ function LinearForm(terms0::Vector{Term}, pf::PointForm, tables, aux::Tuple, kin
     ST = try
         typeof(state(ops, FVs, As))
     catch err
-        return _nolin("state function failed on sample data: $(sprint(showerror, err))")
+        return _nolin("state function failed on sample data: $(sprint(showerror, err))", kind)
     end
     supported(X) = T === Float64 ? (X <: Real || X <: MultiValue) :     # complex spaces: complex inputs of floats only
         (X <: Real || X <: Complex{<:AbstractFloat} || (X <: MultiValue && eltype(X) <: Union{Real,Complex{<:AbstractFloat}}))
     all(X -> isconcretetype(X) && supported(X), ST.parameters) ||
-        return _nolin("state inputs have unsupported types: $ST")
+        return _nolin("state inputs have unsupported types: $ST", kind)
     nsv, nsu = pf.test.nslots, pf.trial.nslots
     maps = SparseMapT{T}[]
     lterms = LinearTerm[]
@@ -187,7 +188,7 @@ function LinearForm(terms0::Vector{Term}, pf::PointForm, tables, aux::Tuple, kin
             # random parameters not admissible (e.g. outside the domain of a function): actual values only
             term_map(coeffs, Any[lops], types, gidx, T)
         end
-        m isa String && return _nolin("term $i $m")
+        m isa String && return _nolin("term $i $m", kind)
         push!(maps, m)
         push!(lterms, LinearTerm(lin, lops, consts, types, gidx))
     end

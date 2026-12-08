@@ -12,7 +12,7 @@ on the mesh `test/models/Short_magnet.msh` (8 637 nodes, 25 375 DOFs in all):
 
 Same weak forms, models, boundary conditions and stepping as the original; no DrWatson (mesh from `test/models`,
 output to `results/`), the setup is a function so that it runs for each backend, and the drivers take
-`backend = :lazy | :compiled` (HyperFEM branch `kernel-backend`).
+`backend = :lazy | :compiled` (HyperFEM 0.4).
 
 ```
 julia -t auto --project=benchmark examples/hmre_vacuum_2d/hmre_vacuum_2d.jl mode=compare   # both backends, 20 × 2 steps
@@ -45,8 +45,7 @@ julia -t auto --project=benchmark benchmark/prof_hmre_vacuum_solve.jl    # where
   interface) is undefined, so the point search fails; and the search cache was rebuilt at every call (0.78 s and
   1.4 GB per Dirichlet update). Fixed in HyperFEM branch `fix-legacy-coupling` (a `DirichletApplicator` evaluates
   the prescriptions at the Dirichlet nodes of their tag with a cached point search; the update costs 4 ms), which
-  also retires the legacy `DirichletBC`/`DirichletCoupling`/`InterpolableBC!`; the example needs HyperFEM with
-  that branch merged with `kernel-backend`.
+  also retires the legacy `DirichletBC`/`DirichletCoupling`/`InterpolableBC!`; merged in HyperFEM 0.4.
 - New engine features exercised here (now covered by `test/test_subdomains.jl` and the hMRE + vacuum testset of
   `test/hyperfem/runtests.jl`): FE spaces on a sub-triangulation of the model with integrals on parts of it and
   different constitutive laws per part; the boundary of a subdomain as an internal interface (faces interior to

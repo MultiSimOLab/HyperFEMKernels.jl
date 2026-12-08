@@ -12,8 +12,10 @@ Integrals on a skeleton (interior facets, plus/minus/jump/mean) are assembled by
 that see both cells (`skeleton.jl`). Internal variables (`CellState`/`KernelState`) are updated by
 the same kind of kernels (`states.jl`). `check` compares with Gridap (`verify.jl`). `MatrixFreeSolver` solves the tangent systems of a
 Newton method on the matrix-free Jacobian with Krylov.jl and the preconditioner slots of
-`preconditioners.jl` (`LaggedAssembled`, `BlockJacobi`). `KernelFunctional` evaluates scalar functionals
-(energies, pointwise extrema such as the injectivity step) with the same kernels (`functionals.jl`).
+`preconditioners.jl` (`LaggedAssembled`, `BlockJacobi`), and a p-multigrid preconditioner (`transfers.jl`,
+`pmultigrid.jl`). `KernelFunctional` evaluates scalar functionals (energies, pointwise extrema such as the injectivity
+step) with the same kernels (`functionals.jl`). Complex-valued spaces split the real and imaginary parts over the real
+kernels (`complex.jl`); fields on different subdomains are numbered by regions of cells (`regions.jl`).
 """
 module HyperFEMKernels
 
@@ -52,6 +54,13 @@ export MatrixFreeSolver, LaggedAssembled, BlockJacobi, eigenvalue_bounds
 export Prolongation, prolongate!, restrict!, inject!, PLevels, Chebyshev, PMultigrid
 export KernelFunctional
 export KernelState, KernelUpdater, update_states!
+# Gridap's algebraic interface, which `using Gridap` does not export: what a linear problem needs with a `KernelOperator`
+export residual!, jacobian!, allocate_residual, allocate_jacobian
+
+# Not exported, but part of the API (stable names): diagnostics, and the hooks of the matrix-free solver used by HyperFEM
+public work_summary, counters, reset_counters!, read_env_settings!, same_pattern, forms
+public MatrixFreeSolverNS, linear_converged, linear_iterations, linear_indefinite, set_tolerance!, tolerance,
+       preconditioner_builds, numerical_setup_state, numerical_setup_state!
 
 include("probes.jl")
 include("tree.jl")

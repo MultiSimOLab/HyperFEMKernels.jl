@@ -83,7 +83,7 @@ end
     @test reldiff(Algebra.jacobian(op, x), Algebra.jacobian(gridap_op((; res, jac, U, V)), x)) < TOL
 end
 
-@testset "fields on different subdomains: regions, an integral across two of them, update and errors (issue #85)" begin
+@testset "fields on different subdomains: regions, an integral across two of them, update and errors" begin
     model = CartesianDiscreteModel((0, 1, 0, 1), (8, 6))
     Ω = Triangulation(model); dΩ = Measure(Ω, 4)
     Ω1 = Triangulation(model, findall([isodd(i) || i > 30 for i in 1:num_cells(Ω)])); dΩ1 = Measure(Ω1, 4)
@@ -112,7 +112,7 @@ end
     @test c.res < TOL && c.jac < TOL
     @test_throws HK.FieldNotDefined KernelOperator(((u, p), (v, q)) -> ∫(p * q)dΩ, ((u, p), (du, dp), (v, q)) -> ∫(dp * q)dΩ, X, Y)
     @test_throws ArgumentError KernelOperator(mk(0.1)..., X, Y; jacobian=:matrixfree)
-    @test_throws ErrorException HK.nonzero_positions(op)
+    @test_throws ArgumentError HK.nonzero_positions(op)
     @test all(a -> a.bytes == 0, HK.allocations(op, x))          # the sample cell of each group is one of its region
     # data across the two regions, filled only on the cells of each group: an FE function (value and gradient) in the
     # volume and the normal on a boundary crossing both regions; one task and several tasks per array
@@ -149,7 +149,7 @@ end
                                                    MultiFieldFESpace([U, U0]), MultiFieldFESpace([V, V0]))
 end
 
-@testset "three fields on four regions, volume and boundary integrals, real and complex (issue #85)" begin
+@testset "three fields on four regions, volume and boundary integrals, real and complex" begin
     model = simplexify(CartesianDiscreteModel((-1, 1, -1, 1), (8, 8)))
     Ω = Triangulation(model)
     r = map(c -> norm(sum(c) / length(c)), get_cell_coordinates(Ω))

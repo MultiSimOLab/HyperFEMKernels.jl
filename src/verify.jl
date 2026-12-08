@@ -23,7 +23,8 @@ end
 Bytes allocated by one call of the element residual and element Jacobian of each compiled group,
 evaluated on the first cell at the free values `x` (after a warm-up call). Element kernels must
 not allocate (requirement for GPU execution); a nonzero value points to the pointwise functions
-of the weak form (e.g. a constitutive law that builds dense matrices).
+of the weak form (e.g. a constitutive law that builds dense matrices). Only the compiled kernels are measured, not
+the parts assembled by Gridap: an operator assembled entirely by Gridap gives an empty list.
 """
 function allocations(op::KernelOperator, x::AbstractVector)
     value_type(op) === Float64 || eltype(x) <: Complex ||

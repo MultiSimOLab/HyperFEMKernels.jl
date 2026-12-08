@@ -50,8 +50,11 @@ The [README](../../README.md) has the short overview.
   amount per call); auxiliary data left to Gridap (other `CellField`s) still allocates in Gridap. An
   operator is not reentrant: do not assemble it, or operators `update` derived from it, from two tasks at
   once (each assembly is threaded internally).
-- **Tuning switches** (read when the package is loaded; `HyperFEMKernels.read_env_settings!()` reads them
-  again, for operators built afterwards): `HFK_MATRIX_PRODUCTS` (`1`/`0`, element residual and Jacobian as
+- **Tuning switches** (process-wide; read when the package is loaded, and again by
+  `HyperFEMKernels.read_env_settings!()`. `HFK_AFFINE_GEOMETRY` and `HFK_POINT_BLOCK` apply to operators built
+  afterwards, `HFK_FACTORISE` to groups compiled afterwards; `HFK_MATRIX_PRODUCTS`, `HFK_UNIFORM_CELLS`,
+  `HFK_WORK_PER_TASK` and `HFK_AUX_WORK_PER_TASK` are read at every assembly, so they also change operators already
+  built. Boolean switches accept `1`/`0`, `true`/`false`, `yes`/`no`, `on`/`off`): `HFK_MATRIX_PRODUCTS` (`1`/`0`, element residual and Jacobian as
   matrix products on node-contiguous fields), `HFK_WORK_PER_TASK` (minimum work per task, default 20000),
   `HFK_POINT_BLOCK` (points per block of the matrix-product Jacobian, default 12, 0 = all),
   `HFK_AFFINE_GEOMETRY` (`1`/`0`, geometry once per affine cell), `HFK_FACTORISE` (`1`/`0`, factorised Jacobians),
@@ -188,6 +191,37 @@ expected; a nonzero value points to a pointwise function of the weak form that a
 c = check(res, jac, U, V, x)              # (res = …, jac = …), both ≈ 1e-15 or below
 allocations(op, x)                        # [(kind = :residual, group = 1, bytes = 0), …]
 ```
+
+### Diagnostics
+
+- `HyperFEMKernels.work_summary(op)`: the path of each group (`:linear_maps`, `:factorised` or `:duals`, one element
+  matrix per cell shape or not, its region), the value type, the number of regions and threads, and every part
+  assembled by Gridap with where and why (the warning at construction is shown once per session).
+- `allocations(op, x)`: bytes allocated by each element kernel on one cell of each group (the parts assembled by
+  Gridap are not measured: an operator assembled entirely by Gridap gives an empty list).
+- `HyperFEMKernels.counters()` / `reset_counters!()`: work done by operator-level calls (code generation, pattern
+  builds, `update` on the fast path, …), process-wide.
+- Environment switches that print why a shortcut is not taken, read when an operator is built:
+  `HFK_DEBUG_LINEAR=1` (linear maps, residual or Jacobian), `HFK_DEBUG_FACTORISE=1` (factorised Jacobians),
+  `HFK_DEBUG_COORD=1` (functions of the coordinates), `HFK_DEBUG_UPDATE=1` (why `update` takes the full path);
+  `HFK_CHECK_REBIND=1` checks every `update` on the fast path against a full rebuild (slow; for debugging).
+- Building an operator compiles the weak form: seconds, more for the first operator of a session. It pays off
+  when the operator is assembled many times (Newton iterations, load or time steps, a frequency sweep with `update`).
+
+### A linear problem
+
+`residual!`, `jacobian!`, `allocate_residual` and `allocate_jacobian` (Gridap's algebraic interface, which
+`using Gridap` does not export) are exported by HyperFEMKernels. For `a(u, v) = l(v)`:
+
+```julia
+op = KernelOperator((u, v) -> a(u, v) - l(v), (u, du, v) -> a(du, v), U, V)
+x0 = zero_initial_guess(op)               # zeros of the right type; the Dirichlet values enter through U
+b = allocate_residual(op, x0); A = allocate_jacobian(op, x0)
+residual!(b, op, x0); jacobian!(A, op, x0)
+uh = FEFunction(U, A \ (-b))
+```
+
+With HyperFEM, `StaticLinearModel(l, a, U, V, bc; backend = :compiled)` does the same.
 
 ### Multi-field problems
 
@@ -347,7 +381,7 @@ update_state!(KernelUpdater(upd), A, F ∘ ∇(uh)', F ∘ ∇(uh⁻)')   # same
   defined is an error when the operator is built. Skeleton and interface integrals between regions are compiled too
   (each side with the fields of its region; a field on a side where it is not defined is zero there, as in Gridap,
   with a warning), also on complex-valued spaces. Not yet for them: `jacobian = :matrixfree`, `BlockJacobi`, p-multigrid, H(div) fields and
-  `nonzero_positions` (clear errors); a `KernelFunctional` of them is summed by Gridap (issue #85).
+  `nonzero_positions` (clear errors); a `KernelFunctional` of them is summed by Gridap.
 - p-multigrid for single-field problems; multi-field (u, φ) saddle points need a block smoother and
   are not covered yet (use `LaggedAssembled` with HyperFEM's block preconditioners).
 - Shared-memory parallelism (threads). Distributed runs with GridapDistributed and GPU execution

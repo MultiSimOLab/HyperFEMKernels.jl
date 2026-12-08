@@ -65,12 +65,16 @@ Base.showerror(io::IO, e::FieldNotDefined) = print(io, e.msg)
 "Number of cells of region `r`."
 region_ncells(r::Region) = isempty(r.fields) ? 0 : size(r.fields[1].test_ids, 2)
 
-"Triangulations assembled by Gridap (`[:all]` = every contribution) and the Gridap assembler."
+"Triangulations assembled by Gridap (`[:all]` = every contribution), why (one reason per triangulation), and the Gridap assembler."
 struct Fallback
     rtrians::Vector{Any}
     jtrians::Vector{Any}
     assem::SparseMatrixAssembler
+    rwhy::Vector{String}
+    jwhy::Vector{String}
 end
+Fallback(rfb::Vector, jfb::Vector, assem) =
+    Fallback(Any[t for (t, _) in rfb], Any[t for (t, _) in jfb], assem, String[w for (_, w) in rfb], String[w for (_, w) in jfb])
 
 """
 Facets of a skeleton triangulation whose plus and minus cells lie in the regions `pair` (one region: `(1, 1)`): the
@@ -154,6 +158,12 @@ besides, the fields have no dof signs (H(div)) and `HFK_UNIFORM_CELLS` is not `0
 """
 is_uniform(g) = false
 is_uniform(g::Group) = !isempty(g.reps)
+
+"""
+Whether Jacobian groups that qualify (`is_uniform`) take the path of one element matrix per geometry class. Read from
+`HFK_UNIFORM_CELLS` by `read_env_settings!` (when the package is loaded); read at every assembly, so changing it
+affects operators already built.
+"""
 const UNIFORM_CELLS = Ref(true)
 
 "Derivatives of the unknown of field `f` (on `side`) that the terms evaluate at the points."
@@ -282,7 +292,7 @@ function rebind_all(op, rforms, jforms)
 end
 
 "Whether `update` checks its fast path against a full compilation (`HFK_CHECK_REBIND=1`)."
-check_rebind() = get(ENV, "HFK_CHECK_REBIND", "0") == "1"
+check_rebind() = env_flag("HFK_CHECK_REBIND", false)
 
 """
 Compare rebound groups with freshly compiled ones (debugging an incomplete signature): same types,
@@ -465,6 +475,17 @@ kernels on the real and imaginary parts (`complex.jl`; Gridap's bilinear convent
 `zero_initial_guess`, `allocate_residual` and `allocate_jacobian` return complex arrays (`sparsity_pattern(op)` stays
 real). Skeleton and interface integrals of complex spaces are assembled point by point (no element matrix products).
 Not yet for them: `jacobian = :matrixfree`, H(div) fields.
+
+The fields of a multi-field space may live on different cells (a sub-triangulation each, as a pressure in a fluid and
+a displacement in a solid): the cells are grouped into regions with the same fields, each integral is compiled once
+per region it crosses, and skeleton and interface integrals join the regions of their two sides (a field on a side
+where its space is not defined is zero there, as in Gridap, with a warning). A field used on cells where its space is
+not defined is an error. Not yet with several regions: `jacobian = :matrixfree`, `BlockJacobi`, p-multigrid, H(div)
+fields and `nonzero_positions` (clear errors).
+
+Building the operator compiles the weak form (seconds, more the first time in a session); it pays off when the same
+operator is assembled many times (Newton iterations, load or time steps, a frequency sweep with `update`).
+`HyperFEMKernels.work_summary(op)` tells which path each group takes and which parts, if any, Gridap assembles and why.
 
 `jacobian = :assembled` (default): `allocate_jacobian` returns the sparse matrix and `jacobian!`
 assembles it. `jacobian = :matrixfree`: `allocate_jacobian` returns a [`MatrixFreeJacobian`](@ref)
@@ -801,10 +822,16 @@ function fallback_pattern(fb::Fallback, U, V, jac)
     allocate_matrix(fb.assem, collect_cell_matrix(U, V, dc))
 end
 
+"Where a contribution assembled by Gridap is, in words (the whole form, or the kind and size of its triangulation)."
+fallback_where(trian, whole="the whole form") = trian === :all ? whole : "a $(nameof(typeof(trian))) of $(num_cells(trian)) cells"
+strip_prefix(why::AbstractString) = replace(why, r"^HyperFEMKernels: " => "")
+
 function warn_fallback(kind, list)
     for (trian, why) in list
-        where = trian === :all ? "whole $kind is" : "$kind on a $(nameof(typeof(trian))) is"
-        msg = "HyperFEMKernels: the $where assembled by Gridap (hybrid fallback): $why"
+        where = trian === :all ? "whole $kind is" : "$kind on $(fallback_where(trian)) is"
+        msg = "HyperFEMKernels: the $where assembled by Gridap (hybrid fallback): $(strip_prefix(why))"
+        kind == "functional" ||
+            (msg *= "\n(`HyperFEMKernels.work_summary(op).fallback` lists every part assembled by Gridap and why)")
         @warn msg maxlog = 1 _id = hash(msg)
     end
 end
@@ -812,6 +839,7 @@ end
 function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.nthreads(), cache_aux::Bool=false,
                         linear_maps::Bool=true, jacobian::Symbol=:assembled)
     jacobian in (:assembled, :matrixfree) || throw(ArgumentError("HyperFEMKernels: jacobian must be :assembled or :matrixfree (got :$jacobian)"))
+    check_nthreads(nthreads)
     Us, Vs = field_spaces(U), field_spaces(V)
     length(Us) == length(Vs) || error("HyperFEMKernels: test and trial spaces have different numbers of fields")
     if U isa MultiFieldFESpace
@@ -828,8 +856,8 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     signed = any(r -> any(has_signs, r.fields), regions)
     if by_regions(regions, length(Us))
         jacobian === :matrixfree &&
-            throw(ArgumentError("HyperFEMKernels: jacobian = :matrixfree is not available yet for fields on different subdomains (issue #85)"))
-        signed && throw(ArgumentError("HyperFEMKernels: H(div) fields are not available yet for fields on different subdomains (issue #85)"))
+            throw(ArgumentError("HyperFEMKernels: jacobian = :matrixfree is not available yet for fields on different subdomains"))
+        signed && throw(ArgumentError("HyperFEMKernels: H(div) fields are not available yet for fields on different subdomains"))
     end
     rforms, rfb = capture(res, probes(U, :unknown), probes(V, :test))
     jforms, jfb = capture(jac, probes(U, :unknown), probes(U, :trial), probes(V, :test))
@@ -841,7 +869,7 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     rgroups = compile_groups(rforms, U, locs, D, colors; linear_maps, fallback=rfb, skel, fields, nrows, ndl, regions, rmap)
     jgroups = compile_groups(jforms, U, locs, D, colors, rgroups; linear_maps, fallback=jfb, skel, fields, nrows, ndl, regions, rmap)   # tables shared with the residual
     warn_fallback("residual", rfb); warn_fallback("Jacobian", jfb)
-    fb = Fallback(Any[t for (t, _) in rfb], Any[t for (t, _) in jfb], SparseMatrixAssembler(U, V))
+    fb = Fallback(rfb, jfb, SparseMatrixAssembler(U, V))
     pattern = Sparsity(isempty(fb.jtrians) ? block_spec(jforms, jgroups, length(Us), regions) : nothing)
     op = KernelOperator(res, jac, U, V, fields, ndl, regions, rmap, rgroups, jgroups, pattern, colors, nthreads, cache_aux, linear_maps, fb, skel,
                         signed, jacobian, rsig, jsig, initial_dirichlet_values(U))
@@ -862,7 +890,8 @@ function different_cells(spaces::Vector, nfields::Int)
         length(c) == length(ref) && c == ref && continue
         k = (f - 1) % nfields + 1
         what = f > nfields ? "the test space of field $k" : "field $k"
-        return "$what is defined on other cells than field 1 ($(length(c)) and $(length(ref)) cells): a functional of " *
+        cells = length(c) == length(ref) ? "the same number of cells, $(length(c)), but other ones" : "$(length(c)) and $(length(ref)) cells"
+        return "$what is defined on other cells than field 1 ($cells): a functional of " *
                "fields on different subdomains is summed by Gridap"
     end
     nothing
@@ -886,14 +915,14 @@ function gridap_operator(res, jac, U, V, why::String, assem, nthreads, cache_aux
     warn_fallback("residual", fb); warn_fallback("Jacobian", fb)
     sig = signature(Form[], fb)
     op = KernelOperator(res, jac, U, V, FieldLayout[], 0, Region[], RegionMap(), Any[], Any[], Sparsity(nothing), Vector{Int32}[], nthreads, cache_aux,
-                        linear_maps, Fallback(Any[:all], Any[:all], assem), SkeletonData[], false, jacobian, sig, sig,
+                        linear_maps, Fallback(fb, fb, assem), SkeletonData[], false, jacobian, sig, sig,
                         initial_dirichlet_values(U))
     jacobian === :assembled && build_pattern!(op)
     op
 end
 
 "Whether `update` prints its path and timings (`HFK_DEBUG_UPDATE=1`)."
-debug_update() = get(ENV, "HFK_DEBUG_UPDATE", "0") == "1"
+debug_update() = env_flag("HFK_DEBUG_UPDATE", false)
 
 """
     update(op, res, jac)
@@ -960,7 +989,7 @@ function update(op::KernelOperator, res, jac)
     jgroups = compile_groups(jforms, op.U, locs, D, op.colors, prev; linear_maps=lm, fallback=jfb, skel, previous_skel=op.skel,
                              fields=op.fields, nrows, ndl=op.ndl, regions=op.regions, rmap=op.rmap)
     warn_fallback("residual", rfb); warn_fallback("Jacobian", jfb)
-    fb = Fallback(Any[t for (t, _) in rfb], Any[t for (t, _) in jfb], op.fallback.assem)
+    fb = Fallback(rfb, jfb, op.fallback.assem)
     jskel, jskel0 = jacobian_skeletons(skel, jgroups), jacobian_skeletons(op.skel, op.jgroups)
     same = length(fb.jtrians) == length(op.fallback.jtrians) && all(t -> any(s -> s === t, op.fallback.jtrians), fb.jtrians) &&
            length(jskel) == length(jskel0) && all(s -> any(t -> t.trian === s.trian, jskel0), jskel)
@@ -1008,7 +1037,7 @@ different subdomains there is one matrix per region (not available here).
 function nonzero_positions(op::KernelOperator)
     p = build_pattern!(op)
     by_regions(op.regions, length(field_spaces(op.U))) &&
-        error("HyperFEMKernels: nonzero_positions: the fields live on different subdomains (one matrix of positions per region)")
+        throw(ArgumentError("HyperFEMKernels: nonzero_positions is not available yet for fields on different subdomains (one matrix of positions per region)"))
     isempty(p.nzpos) ? zeros(Int32, 0, 0) : p.nzpos[1]
 end
 
@@ -1635,12 +1664,15 @@ end
 "Points per block of the matrix-product path (`HFK_POINT_BLOCK`, 0 = all points of the cell)."
 const POINT_BLOCK = Ref(12)
 
+"`nthreads` of a constructor, checked (at least one task)."
+check_nthreads(n::Integer) = n >= 1 ? n : throw(ArgumentError("HyperFEMKernels: nthreads must be at least 1 (got $n)"))
+
 function env_flag(name, default::Bool)
     v = lowercase(strip(get(ENV, name, "")))
     isempty(v) && return default
     v in ("1", "true", "yes", "on") && return true
     v in ("0", "false", "no", "off") && return false
-    @warn "HyperFEMKernels: $name=$(ENV[name]) is not a boolean; using $default"
+    @warn "HyperFEMKernels: $name=$(ENV[name]) is not a boolean; using $default" maxlog = 1 _id = Symbol(name)
     default
 end
 function env_int(name, default::Int)

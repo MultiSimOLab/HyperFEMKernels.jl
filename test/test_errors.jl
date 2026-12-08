@@ -15,3 +15,19 @@ end
     c2 = check(wrong, p.jac, p.U, p.V, randx(p.U); op=KernelOperator(p.res, p.jac, p.U, p.V))
     @test c2.res > 0.1
 end
+
+@testset "clear errors: nthreads, an unprepared matrix-free Jacobian; what work_summary reports" begin
+    p = poisson_2d()
+    @test_throws ArgumentError KernelOperator(p.res, p.jac, p.U, p.V; nthreads=0)
+    op = KernelOperator(p.res, p.jac, p.U, p.V; jacobian=:matrixfree)
+    mf = allocate_jacobian(op, zeros(num_free_dofs(p.U)))     # reexported from Gridap.Algebra
+    @test_throws ErrorException mf * ones(size(mf, 2))           # not prepared: an error, not zeros
+    w = HK.work_summary(op)
+    @test w.value_type === Float64 && w.regions == 1 && isempty(w.fallback) && all(g -> g.region == 1, w.groups)
+    @test occursin("KernelOperator(1 field", sprint(show, op))
+    @test all(n -> Base.isexported(HyperFEMKernels, n), (:residual!, :jacobian!, :allocate_residual, :allocate_jacobian))
+    # boolean switches: the accepted spellings, and a warning for another value
+    @test withenv(() -> HK.env_flag("HFK_TEST_FLAG", false), "HFK_TEST_FLAG" => "on")
+    @test !withenv(() -> HK.env_flag("HFK_TEST_FLAG", true), "HFK_TEST_FLAG" => "False")
+    @test (@test_logs (:warn, r"not a boolean") withenv(() -> HK.env_flag("HFK_TEST_FLAG", true), "HFK_TEST_FLAG" => "maybe"))
+end

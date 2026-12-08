@@ -22,7 +22,7 @@
 # `HFK_FACTORISE=0` disables it; `HFK_DEBUG_FACTORISE=1` prints why a group is not factorised.
 
 const FACTORISE = Ref(true)
-debug_factorise() = get(ENV, "HFK_DEBUG_FACTORISE", "0") == "1"
+debug_factorise() = env_flag("HFK_DEBUG_FACTORISE", false)
 _nofac(why) = (debug_factorise() && println("HyperFEMKernels: factorisation not used: ", why); nothing)
 
 "Tag of the dual numbers of the factors."

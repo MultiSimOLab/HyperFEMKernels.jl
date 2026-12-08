@@ -111,7 +111,7 @@ loaded (`__init__`): `0` or `false` disables it (per point everywhere). Applies 
 afterwards.
 """
 const AFFINE_GEOMETRY = Ref(true)
-affine_geometry_from_env() = lowercase(strip(get(ENV, "HFK_AFFINE_GEOMETRY", "1"))) ∉ ("0", "false", "no", "off")
+affine_geometry_from_env() = env_flag("HFK_AFFINE_GEOMETRY", true)
 
 """
     affine_cells(coords, dM, reffe, D) -> Vector{Bool}

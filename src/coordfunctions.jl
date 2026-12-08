@@ -90,7 +90,7 @@ coord_function(m) = nothing
 end
 
 "Whether `HFK_DEBUG_COORD=1`: print why a function of x is left to Gridap."
-debug_coord() = get(ENV, "HFK_DEBUG_COORD", "0") == "1"
+debug_coord() = env_flag("HFK_DEBUG_COORD", false)
 
 "Sample positions (in `cols`) used to compare point arrays: first, last and a spread of up to 16."
 sample_positions(n::Int) = n == 0 ? Int[] : unique!(sort!(vcat([1, n], round.(Int, range(1, n; length=min(n, 16))))))

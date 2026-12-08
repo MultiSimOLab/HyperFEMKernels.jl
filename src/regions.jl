@@ -1,4 +1,4 @@
-# Fields on different subdomains (issue #85): the cells of the model are grouped into regions, the cells with the
+# Fields on different subdomains: the cells of the model are grouped into regions, the cells with the
 # same set of fields. Each region has its own numbering (`Region`: a `FieldLayout` per field present, its element
 # size, its nonzero positions in `Sparsity`), and each group of terms is compiled with the fields of its region only:
 # an integral whose cells cross several regions is split into one group per region. With every field on every cell
@@ -147,7 +147,7 @@ end
 "The only region of `op`, or a clear error naming `what` when its fields live on different subdomains."
 function single_region(op, what::AbstractString)
     by_regions(op.regions, length(field_spaces(op.U))) || return op.regions[1]
-    error("HyperFEMKernels: $what is not available yet for fields on different subdomains (issue #85)")
+    throw(ArgumentError("HyperFEMKernels: $what is not available yet for fields on different subdomains"))
 end
 
 # ---------------------------------------------------------------------------------------------
