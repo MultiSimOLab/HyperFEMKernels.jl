@@ -2,13 +2,21 @@
 
 ## Unreleased
 
+- **Skeleton and interface integrals of complex-valued spaces.** They are compiled instead of going to the Gridap
+  fallback, in one region (interior penalty, DG) and between regions (fluid–structure interfaces), point by point
+  with the real facet kernels on the real and imaginary parts, as volume integrals; they take the linear-map
+  and factorised paths as on real spaces (a number inside a skeleton integral is data per facet, so the residual of
+  `c * (jump(v) * jump(u))` goes by dual numbers, as on real spaces) and `update` with another wavenumber or coefficient takes the fast path. No element matrix products
+  on skeletons (as on real spaces). Performance gate: case `subdomains_cif` (the complex subdomains case with the
+  interfaces).
+
 - **Interfaces between fields on different subdomains.** Skeleton and interface integrals whose facets join two
   regions (a fluid–structure interface with the pressure on one side and the displacement on the other) are compiled:
   the facets are grouped by the pair of regions of their cells, the element vector holds the fields of the plus
   region and then those of the minus region, and each side of the integrand is numbered with the fields of its
   region. A field on a side where its space is not defined is zero there, as in Gridap (`jump(s)` on the boundary of
-  the subdomain of `s` is `±s`, `mean(s)` is `s/2`), with a warning once per field and side. Real spaces; on complex
-  spaces they still go to the Gridap fallback. Submarine-like 2D problem (313 449 dofs, Mac M5 Max, Julia 1.13,
+  the subdomain of `s` is `±s`, `mean(s)` is `s/2`), with a warning once per field and side (complex spaces: entry
+  above). Submarine-like 2D problem (313 449 dofs, Mac M5 Max, Julia 1.13,
   `HFK_UNIFORM_CELLS=0`), with the interfaces: Jacobian 146 ms (Gridap 752 ms) with 1 thread. Performance gate: cases `subdomains_if` (interfaces) and `subdomains_sweep` (`update` with
   another wavenumber and the Jacobian).
 
@@ -22,7 +30,7 @@
   each, or the same cells in another order) is compiled: the cells are grouped into regions with the same set of
   fields, each region with its own numbering, element size and nonzero positions, and each integral is compiled once
   per region it crosses, with the fields of that region (the integrand renumbered). Volume and boundary integrals, real
-  and complex (integrals on skeletons and interfaces between regions: next entry).
+  and complex (integrals on skeletons and interfaces between regions: entries above).
   A field used on cells where its space is not defined is an error at construction; `jacobian = :matrixfree`, H(div)
   fields and `nonzero_positions` give clear errors with several regions. With every field on every cell nothing
   changes (one region). Submarine-like 2D problem, P2 triangles, 313 449 dofs, three fields on four regions (Mac,
@@ -60,7 +68,7 @@
   integrand; a complex integrand on real spaces, a real unknown for a complex operator and a real `b` or `A` are clear
   errors. Helmholtz Q2 64² (Mac, Julia 1.13, 1 thread), Jacobian outside the uniform path: 7.7–8.3 ms with k(x) on
   the Cartesian mesh (Gridap 10.5–10.7 ms), 7.7–8.3 ms on its unstructured copy (Gridap 14.0–14.2 ms), 8.2–8.8 ms on
-  a non-affine mesh (Gridap 9.9–10.0 ms); on the uniform path 0.22 ms (Gridap 1.2 ms). Not yet for complex spaces: the matrix-free Jacobian, `KernelFunctional`, H(div) fields (clear errors) and skeleton integrals (Gridap fallback).
+  a non-affine mesh (Gridap 9.9–10.0 ms); on the uniform path 0.22 ms (Gridap 1.2 ms). Not yet for complex spaces: the matrix-free Jacobian, `KernelFunctional`, H(div) fields (clear errors) and skeleton integrals (Gridap fallback; compiled since: see above).
 - **One element matrix per cell shape.** When the cells of a Jacobian group are translates of at most 8 shapes
   (detected once from the node coordinates, with the round-off tolerance of the affine-cell detection) and the
   integrand reads only test and trial functions and numbers (no unknown, no data that changes from cell to cell),

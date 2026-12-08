@@ -463,7 +463,8 @@ Newton iterate).
 Complex-valued spaces (real shape functions, `vector_type = Vector{ComplexF64}`) are assembled with the same element
 kernels on the real and imaginary parts (`complex.jl`; Gridap's bilinear convention, nothing conjugated):
 `zero_initial_guess`, `allocate_residual` and `allocate_jacobian` return complex arrays (`sparsity_pattern(op)` stays
-real). Not yet for them: `jacobian = :matrixfree`, H(div) fields; skeleton integrals go to the Gridap fallback.
+real). Skeleton and interface integrals of complex spaces are assembled point by point (no element matrix products).
+Not yet for them: `jacobian = :matrixfree`, H(div) fields.
 
 `jacobian = :assembled` (default): `allocate_jacobian` returns the sparse matrix and `jacobian!`
 assembles it. `jacobian = :matrixfree`: `allocate_jacobian` returns a [`MatrixFreeJacobian`](@ref)

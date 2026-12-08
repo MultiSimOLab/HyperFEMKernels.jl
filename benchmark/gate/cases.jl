@@ -302,12 +302,14 @@ function group_subdomains()
         rng = MersenneTwister(1)
         x = Tv === Float64 ? randn(rng, num_free_dofs(X)) : complex.(randn(rng, num_free_dofs(X)), randn(rng, num_free_dofs(X)))
         assembly_cases!(prefix, res, jac, X, Y, x)
-        if Tv === Float64                          # fluid–structure interfaces water|coating and air|steel
-            Γw = InterfaceTriangulation(Ωw, Ωc); nw = get_normal_vector(Γw).⁺; dΓw = Measure(Γw, 4)
-            Γa = InterfaceTriangulation(Ωa, Ωs); na = get_normal_vector(Γa).⁺; dΓa = Measure(Γa, 4)
-            Bi((p, u, pa), (q, v, qa)) = B((p, u, pa), (q, v, qa)) +
-                ∫((u.⁻ ⋅ nw) * q.⁺ + p.⁺ * (v.⁻ ⋅ nw))dΓw + ∫((u.⁻ ⋅ na) * qa.⁺ + pa.⁺ * (v.⁻ ⋅ na))dΓa
-            assembly_cases!("subdomains_if", (x, y) -> Bi(x, y) - ∫(y[3])dΩa, (x, dx, y) -> Bi(dx, y), X, Y, x)
+        # fluid–structure interfaces water|coating and air|steel, real and complex
+        Γw = InterfaceTriangulation(Ωw, Ωc); nw = get_normal_vector(Γw).⁺; dΓw = Measure(Γw, 4)
+        Γa = InterfaceTriangulation(Ωa, Ωs); na = get_normal_vector(Γa).⁺; dΓa = Measure(Γa, 4)
+        Bi((p, u, pa), (q, v, qa)) = B((p, u, pa), (q, v, qa)) +
+            ∫((u.⁻ ⋅ nw) * q.⁺ + p.⁺ * (v.⁻ ⋅ nw))dΓw + ∫((u.⁻ ⋅ na) * qa.⁺ + pa.⁺ * (v.⁻ ⋅ na))dΓa
+        assembly_cases!(Tv === Float64 ? "subdomains_if" : "subdomains_cif", (x, y) -> Bi(x, y) - ∫(y[3])dΩa,
+                        (x, dx, y) -> Bi(dx, y), X, Y, x)
+        if Tv === Float64
             # frequency sweep with the interfaces: a new wavenumber (`update`, fast path) and the Jacobian, against a new
             # Gridap operator
             Bk(k2, (p, u, pa), (q, v, qa)) = ∫((A ⋅ ∇(p)) ⋅ ∇(q) - k2 * (q * p))dΩw +

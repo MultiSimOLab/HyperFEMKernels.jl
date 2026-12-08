@@ -224,12 +224,7 @@ group_work(tables, smv, smu, np::Int, ndl::Int, ::Type{ComplexF64}, rb) =
 "Local values of `cell` (complex) and their real and imaginary parts."
 @inline function gather_split!(buf::SplitWork, fields::Vector{FieldLayout}, x, dvals, cell::Integer)
     gather_cell!(buf.xl, fields, x, dvals, cell)
-    xl, xr, xi = buf.xl, buf.xr, buf.xi
-    @inbounds @simd for i in eachindex(xl)
-        xr[i] = real(xl[i])
-        xi[i] = imag(xl[i])
-    end
-    buf
+    split_parts!(buf)
 end
 
 "Element residual of `cell` by parts (`rer`, `rei`), with the real kernels."
@@ -511,4 +506,114 @@ function _element_allocations(kind::Symbol, op::KernelOperator, g::SplitGroup, x
     end
     element_jacobian_cplx!(buf, g, auxd, c1)
     @allocated element_jacobian_cplx!(buf, g, auxd, c1)
+end
+
+# ---------------------------------------------------------------------------------------------
+# Skeleton and interface integrals on complex spaces: point by point, by parts, with the real facet kernels
+
+"Point-by-point buffers of a facet vector of `n2` dofs (no matrix products on skeletons); the element matrices only for
+the Jacobian (`kind = :jac`)."
+function SplitWork(tables, n2::Int, kind::Symbol)
+    m = kind === :jac ? n2 : 0
+    SplitWork(zeros(ComplexF64, n2), zeros(n2), zeros(n2), zeros(n2), zeros(n2), zeros(ComplexF64, n2), zeros(m, m), zeros(m, m),
+              zeros(ComplexF64, m, m), map(t -> zeros(t.nn, wcols(t)), tables), nothing, nothing, nothing, zeros(0, 0), 0,
+              nothing, nothing, nothing, nothing)
+end
+skeleton_work(tables, n2::Int, ::Type{ComplexF64}) = GroupWork(SplitWork(tables, n2, :res), SplitWork(tables, n2, :jac))
+
+"Real and imaginary parts of the local values `buf.xl`."
+@inline function split_parts!(buf::SplitWork)
+    xl, xr, xi = buf.xl, buf.xr, buf.xi
+    @inbounds @simd for i in eachindex(xl)
+        xr[i] = real(xl[i])
+        xi[i] = imag(xl[i])
+    end
+    buf
+end
+
+"Facet residual of facet `lf` of a class by parts, with the real kernels."
+function element_residual_split!(rer, rei, g::SkeletonGroup{NSV,NSU}, xr, xi, auxd, lf::Integer) where {NSV,NSU}
+    fill!(rer, 0.0)
+    fill!(rei, 0.0)
+    tables, locs, pf = g.tables, g.locs, g.pf
+    hu = hess_use(g)
+    cgs = cell_geometries(g, lf)
+    for q in 1:g.geo.np
+        dS, iJs, Φs = side_geometry(g, cgs, q, lf, hu)
+        FV = cplx_values(field_values_sides(tables, locs, g.use, xr, q, iJs, Φs), field_values_sides(tables, locs, g.use, xi, q, iJs, Φs))
+        Aq = map(a -> @inbounds(a[q, lf]), auxd)
+        Rr, Ri = cplx_gradient(g.lin, pf, FV, Aq, Val(NSV))
+        map((t, l, sm, iJ, Φ) -> contract_residual!(rer, t, l, sm, Rr, q, iJ, nothing, Φ, dS), tables, locs, g.smv, iJs, Φs)
+        map((t, l, sm, iJ, Φ) -> contract_residual!(rei, t, l, sm, Ri, q, iJ, nothing, Φ, dS), tables, locs, g.smv, iJs, Φs)
+    end
+    nothing
+end
+
+"Facet Jacobian of facet `lf` of a class by parts (transposed), with the real kernels."
+function element_jacobian_split!(Kr, Ki, g::SkeletonGroup{NSV,NSU}, xr, xi, auxd, lf::Integer, Wb) where {NSV,NSU}
+    fill!(Kr, 0.0)
+    fill!(Ki, 0.0)
+    tables, locs, pf = g.tables, g.locs, g.pf
+    hu = hess_use(g)
+    cgs = cell_geometries(g, lf)
+    for q in 1:g.geo.np
+        dS, iJs, Φs = side_geometry(g, cgs, q, lf, hu)
+        map((t, W, iJ, Φ, sv, su) -> point_weights!(W, t, q, iJ, nothing, Φ, hess_weights(sv, su)), tables, Wb, iJs, Φs, g.smv, g.smu)
+        FV = cplx_values(field_values_sides(tables, locs, g.use, xr, q, iJs, Φs), field_values_sides(tables, locs, g.use, xi, q, iJs, Φs))
+        Aq = map(a -> @inbounds(a[q, lf]), auxd)
+        Tr, Ti = cplx_tangent(g.lin, pf, FV, Aq, Val(NSV), Val(NSU))
+        map((tf, lf_, smf, bf) -> map((tg, lg, smg, bg) -> contract_jacobian!(Kr, tf, lf_, smf, bf, tg, lg, smg, bg, Tr, dS),
+                                      tables, locs, g.smu, Wb), tables, locs, g.smv, Wb)
+        map((tf, lf_, smf, bf) -> map((tg, lg, smg, bg) -> contract_jacobian!(Ki, tf, lf_, smf, bf, tg, lg, smg, bg, Ti, dS),
+                                      tables, locs, g.smu, Wb), tables, locs, g.smv, Wb)
+    end
+    nothing
+end
+
+"Facets of a class on complex spaces (the method of `cells!` selected by the buffers)."
+function cells!(::Val{K}, b, A, op::KernelOperator, g::SkeletonGroup, x, dvals, auxd, lfacets, buf::SplitWork) where {K}
+    skel, facets = g.skel, g.facets
+    rp, rm = op.regions[skel.pair[1]], op.regions[skel.pair[2]]
+    fp, fm = rp.fields, rm.fields
+    ndl = rp.ndl
+    n2 = ndl + rm.ndl
+    K === :res || K === :jac || error("HyperFEMKernels: block-diagonal assembly of complex-valued spaces is not supported yet")
+    K === :jac && size(skel.nzpos, 2) != (isempty(skel.slot) ? size(skel.cells, 2) : count(!iszero, skel.slot)) &&
+        error("HyperFEMKernels: the facet positions of the skeleton were not computed")
+    for lf in lfacets
+        f = facets[lf]
+        cp, cm = skel.cells[1, f], skel.cells[2, f]
+        gather_cell!(buf.xl, fp, x, dvals, cp)
+        gather_cell!(buf.xl, fm, x, dvals, cm, ndl)
+        split_parts!(buf)
+        if K === :res
+            element_residual_split!(buf.rer, buf.rei, g, buf.xr, buf.xi, auxd, lf)
+            join_parts!(buf.rec, buf.rer, buf.rei)
+            scatter_residual!(b, fp, buf.rec, cp)
+            scatter_residual!(b, fm, buf.rec, cm, ndl)
+        else
+            element_jacobian_split!(buf.Kr, buf.Ki, g, buf.xr, buf.xi, auxd, lf, buf.dNb)
+            scatter_jacobian!(A, skel.nzpos, join_parts!(buf.Kc, buf.Kr, buf.Ki), n2, nzcol(skel, f))
+        end
+    end
+    nothing
+end
+
+const SplitSkeletonGroup = SkeletonGroup{<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:GroupWork{<:SplitWork,<:SplitWork}}
+
+"Bytes allocated by one facet residual or Jacobian of a skeleton class on complex spaces (`allocations`)."
+function _element_allocations(kind::Symbol, op::KernelOperator, g::SplitSkeletonGroup, x, dvals)
+    auxd = materialize_aux(g, 1)
+    rp, rm = op.regions[g.skel.pair[1]], op.regions[g.skel.pair[2]]
+    buf = SplitWork(g.tables, rp.ndl + rm.ndl, :jac)
+    f = g.facets[1]
+    gather_cell!(buf.xl, rp.fields, x, dvals, g.skel.cells[1, f])
+    gather_cell!(buf.xl, rm.fields, x, dvals, g.skel.cells[2, f], rp.ndl)
+    split_parts!(buf)
+    if kind === :residual
+        element_residual_split!(buf.rer, buf.rei, g, buf.xr, buf.xi, auxd, 1)
+        return @allocated element_residual_split!(buf.rer, buf.rei, g, buf.xr, buf.xi, auxd, 1)
+    end
+    element_jacobian_split!(buf.Kr, buf.Ki, g, buf.xr, buf.xi, auxd, 1, buf.dNb)
+    @allocated element_jacobian_split!(buf.Kr, buf.Ki, g, buf.xr, buf.xi, auxd, 1, buf.dNb)
 end
