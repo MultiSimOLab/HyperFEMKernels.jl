@@ -6,5 +6,6 @@ const PREFIX_GROUP = Dict("sims" => "sims", "em_box_q2" => "em", "em_plate_p1" =
                           "pattern" => "pattern", "aorta_p1p1" => "aorta_p1p1", "aorta_p2p1" => "aorta_p2p1",
                           "hmre_vacuum_2d" => "hmre_vacuum_2d", "helmholtz_c" => "complex",
                           "subdomains_r" => "subdomains", "subdomains_c" => "subdomains",
-                          "subdomains_aux" => "subdomains")
+                          "subdomains_aux" => "subdomains",
+                          "subdomains_if" => "subdomains", "subdomains_sweep" => "subdomains")
 group_of(id) = get(PREFIX_GROUP, first(split(id, '/')), "")

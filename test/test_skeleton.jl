@@ -313,3 +313,55 @@ end
     op2 = @test_logs (:warn, r"without a side") KernelOperator(bad, s.jac, s.p.U, s.p.V)
     @test length(op2.fallback.rtrians) == 1 && op2.fallback.rtrians[1] === s.Λ && isempty(op2.fallback.jtrians)
 end
+
+@testset "skeletons and interfaces between fields on different subdomains (issue #85)" begin
+    model = simplexify(CartesianDiscreteModel((-1, 1, -1, 1), (8, 8)))
+    Ω = Triangulation(model)
+    r = map(c -> norm(sum(c) / length(c)), get_cell_coordinates(Ω))
+    reg = map(x -> x < 0.4 ? 1 : x < 0.7 ? 2 : 3, r)                 # solid | fluid | outer fluid
+    Tr(ids) = Triangulation(model, [k in ids for k in reg])
+    Ωs, Ωf, Ωo, Ωfo = Tr((1,)), Tr((2,)), Tr((3,)), Tr((2, 3))
+    dΩs, dΩf, dΩfo = Measure(Ωs, 4), Measure(Ωf, 4), Measure(Ωfo, 4)
+    Γ = InterfaceTriangulation(Ωf, Ωs); dΓ = Measure(Γ, 4); n = get_normal_vector(Γ).⁺
+    # all the facets (pairs of 3 regions); one skeleton object per integrand: Gridap cannot add multi-field skeleton
+    # contributions with different blocks on the same triangulation
+    Λ, Λ2, Λ3, Λ4 = (SkeletonTriangulation(model) for _ in 1:4)
+    dΛ, dΛ2, dΛ3, dΛ4 = Measure(Λ, 4), Measure(Λ2, 4), Measure(Λ3, 4), Measure(Λ4, 4)
+    Vp = TestFESpace(Ωfo, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags="boundary")
+    Vu = TestFESpace(Ωs, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2))
+    Vd = TestFESpace(Ωf, ReferenceFE(lagrangian, Float64, 1); conformity=:L2)        # a DG field on the middle ring only
+    X = MultiFieldFESpace([TrialFESpace(Vp, x -> x[1]), TrialFESpace(Vu), TrialFESpace(Vd)]); Y = MultiFieldFESpace([Vp, Vu, Vd])
+    gΓ = CellField(x -> 1 + x[1], Γ)
+    B(c, (p, u, s), (q, v, t)) = ∫(∇(q) ⋅ ∇(p) - 2.0 * (q * p))dΩfo + ∫(ε(v) ⊙ ε(u) - (v ⋅ u))dΩs + ∫(s * t + s * q)dΩf +
+        ∫(c * ((u.⁻ ⋅ n) * q.⁺ + p.⁺ * (v.⁻ ⋅ n)))dΓ + ∫(10.0 * (jump(t) * jump(s)))dΛ
+    # a nonlinear skeleton term of the DG field, (mean(s))² jump(s) jump(t), and its tangent
+    mk(c) = ((x, y) -> B(c, x, y) + ∫((mean(x[3]) * mean(x[3])) * (jump(y[3]) * jump(x[3])))dΛ2 - ∫(gΓ * y[1].⁺)dΓ,
+             (x, dx, y) -> B(c, dx, y) + ∫((mean(x[3]) * mean(dx[3]) + mean(x[3]) * mean(dx[3])) * (jump(y[3]) * jump(x[3])))dΛ2 +
+                           ∫((mean(x[3]) * mean(x[3])) * (jump(y[3]) * jump(dx[3])))dΛ3)
+    x = randx(X; scale=1.0)
+    w0 = HK.WORK_PER_TASK[]
+    try
+        for (nt, wpt) in ((1, w0), (4, 1))                              # 4 threads: a task per facet chunk of every colour
+            HK.WORK_PER_TASK[] = wpt
+            op = @test_logs (:warn, r"taken as zero") match_mode = :any KernelOperator(mk(0.7)..., X, Y; nthreads=nt)
+            @test nofallback_sk(op) && length(op.regions) == 3 && length(op.skel) > 2
+            c = check(mk(0.7)..., X, Y, x; op)
+            @test c.res < TOL && c.jac < TOL
+            @test nnz(Algebra.jacobian(op, x)) == nnz(Algebra.jacobian(get_algebraic_operator(FEOperator(mk(0.7)..., X, Y)), x))
+            if nt == 1
+                b = allocate_residual(op, x); A = allocate_jacobian(op, x)
+                residual!(b, op, x); jacobian!(A, op, x)
+                @test all(a -> a.bytes == 0, HK.allocations(op, x))
+                op2 = HK.update(op, mk(1.3)...)                         # fast path
+                @test check(mk(1.3)..., X, Y, x; op=op2).jac < TOL
+                r3(x, y) = mk(0.7)[1](x, y) + ∫(jump(y[1]) * jump(x[1]))dΛ4     # another structure: full path
+                j3(x, dx, y) = mk(0.7)[2](x, dx, y) + ∫(jump(y[1]) * jump(dx[1]))dΛ4
+                op3 = HK.update(op, r3, j3)
+                c3 = check(r3, j3, X, Y, x; op=op3)
+                @test c3.res < TOL && c3.jac < TOL
+            end
+        end
+    finally
+        HK.WORK_PER_TASK[] = w0
+    end
+end

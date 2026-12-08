@@ -344,8 +344,10 @@ update_state!(KernelUpdater(upd), A, F ∘ ∇(uh)', F ∘ ∇(uh⁻)')   # same
 - Multi-field spaces whose fields live on different cells (e.g. a pressure in the fluid and a displacement in the
   solid, each on its sub-triangulation): the cells are grouped into regions with the same fields, and each integral
   is compiled once per region it crosses, with the fields of the region. A field used on cells where its space is not
-  defined is an error when the operator is built. Not yet for them: integrals on skeletons and interfaces (they go to
-  the Gridap fallback, with a warning), `jacobian = :matrixfree`, `BlockJacobi`, p-multigrid, H(div) fields and
+  defined is an error when the operator is built. Skeleton and interface integrals between regions are compiled too
+  (each side with the fields of its region; a field on a side where it is not defined is zero there, as in Gridap,
+  with a warning); on
+  complex-valued spaces they still go to the Gridap fallback, with a warning. Not yet for them: `jacobian = :matrixfree`, `BlockJacobi`, p-multigrid, H(div) fields and
   `nonzero_positions` (clear errors); a `KernelFunctional` of them is summed by Gridap (issue #85).
 - p-multigrid for single-field problems; multi-field (u, φ) saddle points need a block smoother and
   are not covered yet (use `LaggedAssembled` with HyperFEM's block preconditioners).

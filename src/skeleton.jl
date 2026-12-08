@@ -7,7 +7,8 @@
 # map includes the permutation of the face), so the shape functions of the plus and minus cells are
 # tabulated at their own points. Facets with the same pair of mapped points form a class and share
 # the tables (`skeleton_classes`). The element vector of a facet holds the dofs of the plus cell
-# and then those of the minus cell (2·ndl); its matrix is scattered with positions precomputed per
+# and then those of the minus cell (ndl⁺ + ndl⁻: with fields on different subdomains each side has the fields of its
+# region, `regions.jl`); its matrix is scattered with positions precomputed per
 # facet (`SkeletonData.nzpos`, the cross blocks are added to the sparsity pattern). The pointwise
 # integrand sees the unknown of both sides (`FV = (plus fields..., minus fields...)`) and test/trial
 # slots per side (`Leaf.side`); the measure is that of the plus face (`w · meas(Jf⁺ ⋅ Jt⁺)`).
@@ -36,13 +37,16 @@ function skeleton_cells(trian::Triangulation, space_trian::Triangulation)
 end
 
 "Facet colouring: two facets of the same colour share no free (test) dof of their four cells."
-function color_facets(fields::Vector{FieldLayout}, cells::Matrix{Int32}, nrows::Int)
+color_facets(fields::Vector{FieldLayout}, cells::Matrix{Int32}, nrows::Int) = color_facets(fields, fields, cells, nrows)
+"The same with the fields of the plus and of the minus cells (`fp`, `fm`); only the facets with cells (not 0) are coloured."
+function color_facets(fp::Vector{FieldLayout}, fm::Vector{FieldLayout}, cells::Matrix{Int32}, nrows::Int)
     masks = zeros(UInt128, nrows)
     nf = size(cells, 2)
     color = zeros(Int, nf)
     for f in 1:nf
+        cells[1, f] > 0 || continue
         used = UInt128(0)
-        for side in 1:2, fl in fields, j in 1:fl.nd
+        for (side, fields) in ((1, fp), (2, fm)), fl in fields, j in 1:fl.nd
             r = fl.test_ids[j, cells[side, f]]
             r > 0 && (used |= masks[fl.test_off+r])
         end
@@ -50,7 +54,7 @@ function color_facets(fields::Vector{FieldLayout}, cells::Matrix{Int32}, nrows::
         c < 128 || error("HyperFEMKernels: more than 128 colours needed for the skeleton facets")
         color[f] = c + 1
         bit = UInt128(1) << c
-        for side in 1:2, fl in fields, j in 1:fl.nd
+        for (side, fields) in ((1, fp), (2, fm)), fl in fields, j in 1:fl.nd
             r = fl.test_ids[j, cells[side, f]]
             r > 0 && (masks[fl.test_off+r] |= bit)
         end
@@ -58,7 +62,7 @@ function color_facets(fields::Vector{FieldLayout}, cells::Matrix{Int32}, nrows::
     ncol = maximum(color; init=0)
     groups = [Int32[] for _ in 1:ncol]
     for f in 1:nf
-        push!(groups[color[f]], f)
+        color[f] > 0 && push!(groups[color[f]], f)
     end
     groups
 end
@@ -103,10 +107,11 @@ function skeleton_classes(trian::Triangulation, terms::Vector{Term}, D::Int)
 end
 
 "A compiled class of facets of a skeleton: same points on both sides."
-mutable struct SkeletonGroup{NSV,NSU,PF,TT,AUX,SV,SU,D,NF2,LF,JF,UU,GW} <: AbstractGroup   # mutable: passed by reference
+mutable struct SkeletonGroup{NSV,NSU,PF,TT,AUX,SV,SU,D,NF2,LF,JF,UU,GW,NP} <: AbstractGroup   # mutable: passed by reference
     const pf::PF
     const lin::LF                        # LinearForm or nothing
-    const locs::NTuple{NF2,Int}          # offset of each (side, field) in the facet element vector: plus fields, then minus (+ ndl)
+    const locs::NTuple{NF2,Int}          # offset of each (side, field) in the facet element vector: the NP fields of the plus
+                                         # region, then those of the minus region (+ ndl of the plus region)
     const tables::TT                     # FieldTable per (side, field): plus fields at xqp, then minus fields at xqm
     const use::UU                        # FieldUse per (side, field)
     const geo::GeoTable{D,JF}            # plus cells at xqp, with Jf (facet measure)
@@ -123,31 +128,44 @@ mutable struct SkeletonGroup{NSV,NSU,PF,TT,AUX,SV,SU,D,NF2,LF,JF,UU,GW} <: Abstr
     const colors::Vector{Vector{Int32}}  # facets of the class per colour (local indices, 1:length(facets))
     const wkey::UInt                     # identity of the quadrature weights of its terms (`rebind`)
     const work::GW                       # element buffers per task (`GroupWork`, `task_buffers`), reused across assemblies
+    const sidemap::Any                   # (plus, minus) local index of each field of the operator in the regions of the
+                                         # facets (`side_terms`, applied again by `rebind`), or nothing (one region)
 end
 
-function SkeletonGroup(terms::Vector{Term}, trian::Triangulation, Uspaces, locs, D::Int, ndl::Int, skel::SkeletonData, cls,
-                       previous=Any[]; linear_maps::Bool=true)
-    NF = length(Uspaces)
-    space_value_type(Uspaces) === Float64 ||
+SkeletonGroup(terms::Vector{Term}, trian::Triangulation, Uspaces, locs, D::Int, ndl::Int, skel::SkeletonData, cls,
+              previous=Any[]; linear_maps::Bool=true) =
+    SkeletonGroup(terms, trian, Uspaces, Uspaces, locs, locs, D, ndl, skel, cls, previous; linear_maps)
+
+"""
+A class of facets with the fields `Up` of the plus region and `Um` of the minus region (offsets `locp`, `locm` in each
+region's element vector, `ndl` the size of the plus one); the terms are numbered by side (`side_terms`). `scells`:
+the cells of the triangulation of the first field of each region for the cells of the facets (`nothing`: the cells
+of the facets are already those, one region).
+"""
+function SkeletonGroup(terms::Vector{Term}, trian::Triangulation, Up, Um, locp, locm, D::Int, ndl::Int, skel::SkeletonData, cls,
+                       previous=Any[]; linear_maps::Bool=true, scells=(nothing, nothing), sidemap=nothing)
+    NP, NM = length(Up), length(Um)
+    space_value_type(vcat(collect(Up), collect(Um))) === Float64 ||
         error("HyperFEMKernels: skeleton integrals of complex-valued spaces are not compiled yet")
-    pf = PointForm(terms; nf=NF)
+    pf = PointForm(terms; nf=NP)                 # the unknown of the minus side follows the NP fields of the plus side
     ls = vcat(pf.test.leaves, pf.trial.leaves, leaves(terms, :unknown))
     isempty(ls) && error("HyperFEMKernels: integral without unknown, test or trial functions")
     any(l -> l.side === :cell, ls) && error("HyperFEMKernels: a function is used on the skeleton without a side (use plus/minus, jump or mean)")
     w = uniform_value(terms[1].weights, "the quadrature weights")
-    k = findfirst(g -> g isa SkeletonGroup && g.trian === trian && g.key == cls.key && g.geo.w == w && g.facets == cls.facets, previous)
+    k = findfirst(g -> g isa SkeletonGroup && g.trian === trian && g.skel.pair == skel.pair && g.key == cls.key &&
+                       g.geo.w == w && g.facets == cls.facets, previous)
     if k === nothing
-        strian = get_triangulation(Uspaces[1])
-        geo = GeoTable(strian, cls.xqp, w; cells=skel.cells[1, cls.facets], Jf=cls.Jf)
-        geom = GeoTable(strian, cls.xqm, w; cells=skel.cells[2, cls.facets])
-        tables = (Tuple(FieldTable(s, cls.xqp, D) for s in Uspaces)..., Tuple(FieldTable(s, cls.xqm, D) for s in Uspaces)...)
+        gc(side, sc) = sc === nothing ? skel.cells[side, cls.facets] : sc[skel.cells[side, cls.facets]]
+        geo = GeoTable(get_triangulation(Up[1]), cls.xqp, w; cells=gc(1, scells[1]), Jf=cls.Jf)
+        geom = GeoTable(get_triangulation(Um[1]), cls.xqm, w; cells=gc(2, scells[2]))
+        tables = (Tuple(FieldTable(s, cls.xqp, D) for s in Up)..., Tuple(FieldTable(s, cls.xqm, D) for s in Um)...)
     else
         geo, geom, tables = previous[k].geo, previous[k].geom, previous[k].tables
     end
-    NF2 = 2NF
-    locs2 = (locs..., Tuple(l + ndl for l in locs)...)
-    sides = (ntuple(_ -> :plus, NF)..., ntuple(_ -> :minus, NF)...)
-    fieldof = (ntuple(identity, NF)..., ntuple(identity, NF)...)
+    NF2 = NP + NM
+    locs2 = (Tuple(locp)..., Tuple(l + ndl for l in locm)...)
+    sides = (ntuple(_ -> :plus, NP)..., ntuple(_ -> :minus, NM)...)
+    fieldof = (ntuple(identity, NP)..., ntuple(identity, NM)...)
     smv = Tuple(SlotSpec(slot_map(pf.test, fieldof[i], tables[i].nc, D; side=sides[i]), D) for i in 1:NF2)
     smu = Tuple(SlotSpec(slot_map(pf.trial, fieldof[i], tables[i].nc, D; side=sides[i]), D) for i in 1:NF2)
     use = Tuple(field_use(terms, fieldof[i]; side=sides[i]) for i in 1:NF2)
@@ -165,11 +183,12 @@ function SkeletonGroup(terms::Vector{Term}, trian::Triangulation, Uspaces, locs,
     end
     colors = [Int32[pos[f] for f in col if pos[f] > 0] for col in skel.colors]
     filter!(!isempty, colors)
-    work = GroupWork((xl=zeros(2ndl), re=zeros(2ndl), Wb=map(t -> zeros(t.nn, wcols(t)), tables)),
-                     (xl=zeros(2ndl), KeT=zeros(2ndl, 2ndl), Wb=map(t -> zeros(t.nn, wcols(t)), tables)))
-    SkeletonGroup{pf.test.nslots,pf.trial.nslots,typeof(pf),typeof(tables),AUX,typeof(smv),typeof(smu),D,NF2,typeof(lin),typeof(geo.Jf),typeof(use),typeof(work)}(
+    n2 = locs2[end] + ndofs(tables[end])         # ndl of the plus region + ndl of the minus region
+    work = GroupWork((xl=zeros(n2), re=zeros(n2), Wb=map(t -> zeros(t.nn, wcols(t)), tables)),
+                     (xl=zeros(n2), KeT=zeros(n2, n2), Wb=map(t -> zeros(t.nn, wcols(t)), tables)))
+    SkeletonGroup{pf.test.nslots,pf.trial.nslots,typeof(pf),typeof(tables),AUX,typeof(smv),typeof(smu),D,NF2,typeof(lin),typeof(geo.Jf),typeof(use),typeof(work),NP}(
         pf, lin, NTuple{NF2,Int}(locs2), tables, use, geo, geom, aux, smv, smu, trian, cls.key, Ref{Any}(nothing), cls.facets, skel, colors,
-        objectid(terms[1].weights), work)
+        objectid(terms[1].weights), work, sidemap)
 end
 
 """
@@ -196,18 +215,23 @@ the inverse Jacobian and the curvature (`nothing` without Hessians) of that side
     _, iJm, Jm = point_geometry(g.geom, cgm, q, lf)
     Φp = point_curvature(g.geo, cgp, q, lf, hu)
     Φm = point_curvature(g.geom, cgm, q, lf, hu)
-    (dS, side_tuple(iJp, iJm, Val(NF2)), side_tuple(Φp, Φm, Val(NF2)), (Jp, Jm), (Φp, Φm))
+    (dS, side_tuple(iJp, iJm, Val(NF2), nplus(g)), side_tuple(Φp, Φm, Val(NF2), nplus(g)), (Jp, Jm), (Φp, Φm))
 end
+
+"Number of (side, field) entries of the plus side of a skeleton class (`Val`)."
+@inline nplus(::SkeletonGroup{NSV,NSU,PF,TT,AUX,SV,SU,D,NF2,LF,JF,UU,GW,NP}) where {NSV,NSU,PF,TT,AUX,SV,SU,D,NF2,LF,JF,UU,GW,NP} = Val(NP)
 
 "Cell geometries (`cell_geometry`) of the plus and the minus cell of facet `lf` of a class (`cgs` of `side_geometry`)."
 @inline cell_geometries(g::SkeletonGroup, lf::Integer) = (cell_geometry(g.geo, lf), cell_geometry(g.geom, lf))
 
 "The skeleton class `g` with its values read from `terms` (see `rebind(::Group, terms)`)."
 function rebind(g::SkeletonGroup, terms::Vector{Term})
+    g.sidemap === nothing || (terms = side_terms(terms, g.sidemap..., g.trian))   # no warning again
     pf = PointForm(terms, g.pf)
     aux = Tuple(engine_aux(a.array, g.geo, () -> eachindex(g.facets), g.facets) for a in pf.aux)
     lin = rebind_lin(g.lin, terms, pf, g.tables, aux)
-    typeof(g)(pf, lin, g.locs, g.tables, g.use, g.geo, g.geom, aux, g.smv, g.smu, g.trian, g.key, g.auxcache, g.facets, g.skel, g.colors, g.wkey, g.work)
+    typeof(g)(pf, lin, g.locs, g.tables, g.use, g.geo, g.geom, aux, g.smv, g.smu, g.trian, g.key, g.auxcache, g.facets, g.skel, g.colors, g.wkey, g.work,
+              g.sidemap)
 end
 
 # ---------------------------------------------------------------------------------------------
@@ -272,6 +296,8 @@ end
 
 "Same value for the plus half of the tuple and for the minus half."
 @inline side_tuple(a, b, ::Val{N}) where {N} = ntuple(i -> 2i <= N ? a : b, Val(N))
+"The same with the first `NP` entries on the plus side."
+@inline side_tuple(a, b, ::Val{N}, ::Val{NP}) where {N,NP} = ntuple(i -> i <= NP ? a : b, Val(N))
 
 function element_residual!(re, g::SkeletonGroup{NSV,NSU,PF,TT,AUX,SV,SU,D,NF2,LF}, xl, auxd,
                            lf::Integer) where {NSV,NSU,PF,TT,AUX,SV,SU,D,NF2,LF}
@@ -317,34 +343,37 @@ end
 "Threaded driver of a class: gather both cells, facet element residual/Jacobian, scatter."
 function cells!(::Val{K}, b, A, op::KernelOperator, g::SkeletonGroup{NSV,NSU,PF,TT,AUX,SV,SU,D},
                 x, dvals, auxd, lfacets, buf) where {K,NSV,NSU,PF,TT,AUX,SV,SU,D}
-    ndl = op.ndl
-    n2 = 2ndl
+    skel, facets = g.skel, g.facets
+    rp, rm = op.regions[skel.pair[1]], op.regions[skel.pair[2]]   # the fields of each side (one region: both the same)
+    fp, fm = rp.fields, rm.fields
+    ndl = rp.ndl
+    n2 = ndl + rm.ndl
     xl = buf.xl
     Wb = buf.Wb
-    skel, facets = g.skel, g.facets
     if K === :res
         re = buf.re
         for lf in lfacets
             f = facets[lf]
             cp, cm = skel.cells[1, f], skel.cells[2, f]
-            gather_cell!(xl, op.fields, x, dvals, cp)
-            gather_cell!(xl, op.fields, x, dvals, cm, ndl)
+            gather_cell!(xl, fp, x, dvals, cp)
+            gather_cell!(xl, fm, x, dvals, cm, ndl)
             element_residual!(re, g, xl, auxd, lf)
-            scatter_residual!(b, op.fields, re, cp)
-            scatter_residual!(b, op.fields, re, cm, ndl)
+            scatter_residual!(b, fp, re, cp)
+            scatter_residual!(b, fm, re, cm, ndl)
         end
     else
         K === :blocks && error("HyperFEMKernels: nodal block diagonals (`BlockJacobi`) of skeleton integrals are not supported")
         KeT = buf.KeT
         nzv = A                                    # the nonzeros of the matrix (`jacobian!`)
-        size(skel.nzpos, 2) == size(skel.cells, 2) || error("HyperFEMKernels: the facet positions of the skeleton were not computed")
+        size(skel.nzpos, 2) == (isempty(skel.slot) ? size(skel.cells, 2) : count(!iszero, skel.slot)) ||
+            error("HyperFEMKernels: the facet positions of the skeleton were not computed")
         for lf in lfacets
             f = facets[lf]
             cp, cm = skel.cells[1, f], skel.cells[2, f]
-            gather_cell!(xl, op.fields, x, dvals, cp)
-            gather_cell!(xl, op.fields, x, dvals, cm, ndl)
+            gather_cell!(xl, fp, x, dvals, cp)
+            gather_cell!(xl, fm, x, dvals, cm, ndl)
             element_jacobian!(KeT, g, xl, auxd, lf, Wb)
-            scatter_jacobian!(nzv, skel.nzpos, KeT, n2, f)
+            scatter_jacobian!(nzv, skel.nzpos, KeT, n2, nzcol(skel, f))
         end
     end
     nothing
@@ -352,38 +381,55 @@ end
 
 # ---------------------------------------------------------------------------------------------
 # Sparsity: the cross blocks (plus rows × minus columns and the reverse) of every facet, and the
-# positions of the whole facet matrix (2ndl × 2ndl) in the nonzeros.
+# positions of the whole facet matrix ((ndl⁺ + ndl⁻)²) in the nonzeros.
 
 """
 Add the keys `(col << 32) | row` of the facets of `sd`: with `mask = nothing` the cross blocks (plus rows × minus
 columns and the reverse; the blocks of each cell come with the volume pattern); with a `2nf × 2nf` mask over (side,
 field) the blocks it marks, also those of one side with itself.
 """
-function skeleton_keys!(keys::Vector{UInt64}, sd::SkeletonData, grow::Matrix{Int32}, gcol::Matrix{Int32}, ndl::Int;
-                        fields::Vector{FieldLayout}=FieldLayout[], mask=nothing)
+skeleton_keys!(keys::Vector{UInt64}, sd::SkeletonData, grow::Matrix{Int32}, gcol::Matrix{Int32}, ndl::Int;
+               fields::Vector{FieldLayout}=FieldLayout[], mask=nothing) =
+    skeleton_keys!(keys, sd, grow, gcol, grow, gcol, ndl, ndl; fields_p=fields, fields_m=fields, mask)
+"""
+The same with the dofs of the plus region (`growp`, `gcolp`, `ndlp`, `fields_p`) and of the minus region; the mask is
+over the fields of the plus region and then those of the minus region. Facets with cells 0 (another pair) are skipped.
+"""
+function skeleton_keys!(keys::Vector{UInt64}, sd::SkeletonData, growp::Matrix{Int32}, gcolp::Matrix{Int32},
+                        growm::Matrix{Int32}, gcolm::Matrix{Int32}, ndlp::Int, ndlm::Int;
+                        fields_p::Vector{FieldLayout}=FieldLayout[], fields_m::Vector{FieldLayout}=FieldLayout[], mask=nothing)
+    G = ((growp, gcolp, ndlp), (growm, gcolm, ndlm))
     if mask === nothing
         for f in 1:size(sd.cells, 2)
             cp, cm = sd.cells[1, f], sd.cells[2, f]
-            for (crow, ccol) in ((cp, cm), (cm, cp)), jj in 1:ndl
-                c = gcol[jj, ccol]
-                c > 0 || continue
-                for ii in 1:ndl
-                    r = grow[ii, crow]
-                    r > 0 && push!(keys, (UInt64(c) << 32) | UInt64(r))
+            cp > 0 || continue
+            for (sr, sc) in ((1, 2), (2, 1))
+                grow, crow, nr = G[sr][1], sd.cells[sr, f], G[sr][3]
+                gcol, ccol, nc = G[sc][2], sd.cells[sc, f], G[sc][3]
+                for jj in 1:nc
+                    c = gcol[jj, ccol]
+                    c > 0 || continue
+                    for ii in 1:nr
+                        r = grow[ii, crow]
+                        r > 0 && push!(keys, (UInt64(c) << 32) | UInt64(r))
+                    end
                 end
             end
         end
         return keys
     end
-    nf = length(fields)
+    np = length(fields_p)
+    sidefield(i) = i <= np ? (1, fields_p[i]) : (2, fields_m[i-np])   # side (1 plus, 2 minus) and field of entry i
     for j in axes(mask, 2), i in axes(mask, 1)
         mask[i, j] || continue
-        si, fi = divrem(i - 1, nf) .+ (1, 1)          # side (1 plus, 2 minus) and field of the rows
-        sj, fj = divrem(j - 1, nf) .+ (1, 1)
-        rows = fields[fi].loc+1:fields[fi].loc+fields[fi].nd
-        cols = fields[fj].loc+1:fields[fj].loc+fields[fj].nd
+        si, fli = sidefield(i)
+        sj, flj = sidefield(j)
+        grow, gcol = G[si][1], G[sj][2]
+        rows = fli.loc+1:fli.loc+fli.nd
+        cols = flj.loc+1:flj.loc+flj.nd
         for f in 1:size(sd.cells, 2)
             crow, ccol = sd.cells[si, f], sd.cells[sj, f]
+            crow > 0 || continue
             for jj in cols
                 c = gcol[jj, ccol]
                 c > 0 || continue
@@ -397,23 +443,28 @@ function skeleton_keys!(keys::Vector{UInt64}, sd::SkeletonData, grow::Matrix{Int
     keys
 end
 
-"Positions in the nonzeros of the (2ndl)² entries of each facet matrix (0 = not stored)."
-function skeleton_positions!(sd::SkeletonData, grow::Matrix{Int32}, gcol::Matrix{Int32}, ndl::Int, colptr, rowval)
+skeleton_positions!(sd::SkeletonData, grow::Matrix{Int32}, gcol::Matrix{Int32}, ndl::Int, colptr, rowval) =
+    skeleton_positions!(sd, grow, gcol, grow, gcol, ndl, ndl, colptr, rowval)
+"Positions in the nonzeros of the (ndl⁺ + ndl⁻)² entries of each facet matrix (0 = not stored; facets of another pair: 0)."
+function skeleton_positions!(sd::SkeletonData, growp::Matrix{Int32}, gcolp::Matrix{Int32}, growm::Matrix{Int32},
+                             gcolm::Matrix{Int32}, ndlp::Int, ndlm::Int, colptr, rowval)
     nf = size(sd.cells, 2)
-    n2 = 2ndl
-    nzpos = zeros(Int32, n2 * n2, nf)
+    n2 = ndlp + ndlm
+    nzpos = zeros(Int32, n2 * n2, isempty(sd.slot) ? nf : count(!iszero, sd.slot))   # only the facets of the pair
     Threads.@threads for f in 1:nf
         cells = (sd.cells[1, f], sd.cells[2, f])
+        cells[1] > 0 || continue
+        col = nzcol(sd, f)
         for jj in 1:n2
-            cj, j = jj <= ndl ? (cells[1], jj) : (cells[2], jj - ndl)
+            gcol, cj, j = jj <= ndlp ? (gcolp, cells[1], jj) : (gcolm, cells[2], jj - ndlp)
             c = gcol[j, cj]
             c > 0 || continue
             lo, hi = colptr[c], colptr[c+1] - 1
             for ii in 1:n2
-                ci, i = ii <= ndl ? (cells[1], ii) : (cells[2], ii - ndl)
+                grow, ci, i = ii <= ndlp ? (growp, cells[1], ii) : (growm, cells[2], ii - ndlp)
                 r = grow[i, ci]
                 r > 0 || continue
-                nzpos[ii+(jj-1)*n2, f] = stored_position(rowval, lo, hi, r)   # 0: a block without a term
+                nzpos[ii+(jj-1)*n2, col] = stored_position(rowval, lo, hi, r)   # 0: a block without a term
             end
         end
     end
@@ -424,18 +475,19 @@ end
 "Element allocations of a skeleton group (first facet of the class), see `allocations`."
 function _element_allocations(kind::Symbol, op::KernelOperator, g::SkeletonGroup{NSV,NSU,PF,TT,AUX,SV,SU,D}, x, dvals) where {NSV,NSU,PF,TT,AUX,SV,SU,D}
     auxd = materialize_aux(g, 1)
-    ndl = op.ndl
-    xl = zeros(2ndl)
+    rp, rm = op.regions[g.skel.pair[1]], op.regions[g.skel.pair[2]]
+    ndl, n2 = rp.ndl, rp.ndl + rm.ndl
+    xl = zeros(n2)
     f = g.facets[1]
-    gather_cell!(xl, op.fields, x, dvals, g.skel.cells[1, f])
-    gather_cell!(xl, op.fields, x, dvals, g.skel.cells[2, f], ndl)
+    gather_cell!(xl, rp.fields, x, dvals, g.skel.cells[1, f])
+    gather_cell!(xl, rm.fields, x, dvals, g.skel.cells[2, f], ndl)
     Wb = map(t -> zeros(t.nn, wcols(t)), g.tables)
     if kind === :residual
-        re = zeros(2ndl)
+        re = zeros(n2)
         element_residual!(re, g, xl, auxd, 1)
         return @allocated element_residual!(re, g, xl, auxd, 1)
     else
-        KeT = zeros(2ndl, 2ndl)
+        KeT = zeros(n2, n2)
         element_jacobian!(KeT, g, xl, auxd, 1, Wb)
         return @allocated element_jacobian!(KeT, g, xl, auxd, 1, Wb)
     end
