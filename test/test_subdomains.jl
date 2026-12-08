@@ -114,6 +114,24 @@ end
     @test_throws ArgumentError KernelOperator(mk(0.1)..., X, Y; jacobian=:matrixfree)
     @test_throws ErrorException HK.nonzero_positions(op)
     @test all(a -> a.bytes == 0, HK.allocations(op, x))          # the sample cell of each group is one of its region
+    # data across the two regions, filled only on the cells of each group: an FE function (value and gradient) in the
+    # volume and the normal on a boundary crossing both regions; one task and several tasks per array
+    uh0 = FEFunction(U, randn(num_free_dofs(U)))
+    Γb = BoundaryTriangulation(model; tags=[5, 6]); dΓb = Measure(Γb, 4); nb = get_normal_vector(Γb)
+    ad((u, p), (v, q)) = ∫((1 + uh0 * uh0) * (∇(v) ⋅ ∇(u)) + (∇(uh0) ⋅ ∇(v)) * u)dΩ + ∫(q * u + v * p + q * p)dΩ1 +
+                         ∫((nb ⋅ ∇(u)) * v)dΓb
+    w0 = HK.AUX_WORK_PER_TASK[]
+    try
+        HK.AUX_WORK_PER_TASK[] = 1
+        for nt in (1, 4)
+            opd = KernelOperator((x, y) -> ad(x, y) - ∫(y[1])dΩ, (x, dx, y) -> ad(dx, y), X, Y; nthreads=nt)
+            @test nofallback_sub(opd)
+            cd = check((x, y) -> ad(x, y) - ∫(y[1])dΩ, (x, dx, y) -> ad(dx, y), X, Y, x; op=opd)
+            @test cd.res < TOL && cd.jac < TOL
+        end
+    finally
+        HK.AUX_WORK_PER_TASK[] = w0
+    end
     # a field whose space has no cells (a part of a distributed mesh without that subdomain): in no region, the other
     # fields compiled; using it where it has no cells is an error
     Ω0 = Triangulation(model, Int[])

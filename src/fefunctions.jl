@@ -176,7 +176,7 @@ function materialize_fe!(M::Matrix, a::FEArray{T,FE}, cells, np::Int, geo, xl::A
 end
 
 "Local dof values of the FE function in `cell` (a cell of the points)."
-@inline function gather_fe!(xl, fe::FEData, cell::Int)
+@inline function gather_fe!(xl, fe::FEData, cell::Integer)
     sc = fe.cellmap === nothing ? cell : Int(fe.cellmap[cell])
     @inbounds begin
         p0 = fe.ptrs[sc]
