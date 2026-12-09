@@ -189,6 +189,7 @@ end
     # deterministic with a given start vector; an exact preconditioner (J P⁻¹ = I) breaks down → (1, 1)
     b0 = randn(t.n)
     @test eigenvalue_bounds(t.mf, st; k=10, b=b0) == eigenvalue_bounds(t.mf, st; k=10, b=b0)
+    @test eigenvalue_bounds(t.mf, BlockJacobi(); k=10, b=b0) == eigenvalue_bounds(t.mf, st; k=10, b=b0)   # the slot itself
     stlu = HK.preconditioner_setup(LaggedAssembled(LUSolver()), t.mf)
     λe = eigenvalue_bounds(t.mf, stlu; k=10)
     @test all(isfinite, λe)

@@ -131,6 +131,7 @@ function TransferField(sc::SingleFieldFESpace, sf::SingleFieldFESpace, off_c::In
 end
 
 function Prolongation(Uc::FESpace, Uf::FESpace; nthreads::Int=Threads.nthreads())
+    check_nthreads(nthreads)
     Ucs, Ufs = field_spaces(Uc), field_spaces(Uf)
     length(Ucs) == length(Ufs) || error("HyperFEMKernels: the two levels have different numbers of fields")
     for U in (Uc, Uf)

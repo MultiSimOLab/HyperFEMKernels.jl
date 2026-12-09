@@ -365,12 +365,16 @@ end
 
 Ritz estimates of the extreme eigenvalues (extreme real parts of the Ritz values) of the
 right-preconditioned operator `J P⁻¹` after `k` Arnoldi iterations from the vector `b` (Krylov.jl's
-`arnoldi`); `prec` is a preconditioner state (`ldiv!`) or `nothing`. Ritz values lie inside the
+`arnoldi`); `prec` is a preconditioner slot (`BlockJacobi()`, `LaggedAssembled(...)`, set up at the prepared
+Jacobian), a preconditioner state (`ldiv!`) or `nothing`. Ritz values lie inside the
 spectrum's convex hull, so `λmax` is an estimate from below: the Chebyshev–Jacobi smoother of the
 p-multigrid (S4) inflates it (×1.1, as PETSc/hypre) and takes a fraction of it as the lower end.
 An exact preconditioner (`J P⁻¹ = I`) breaks the Arnoldi process down at the first step; then
 `(1.0, 1.0)` is returned.
 """
+# a preconditioner slot (`BlockJacobi()`, `LaggedAssembled(...)`): its state at the prepared Jacobian
+eigenvalue_bounds(mf::MatrixFreeJacobian, prec::OperatorPreconditioner; kwargs...) =
+    eigenvalue_bounds(mf, preconditioner_setup(prec, mf); kwargs...)
 function eigenvalue_bounds(mf::MatrixFreeJacobian, prec; k::Int=10, b::AbstractVector=randn(size(mf, 1)))
     n = size(mf, 1)
     k = min(k, n)

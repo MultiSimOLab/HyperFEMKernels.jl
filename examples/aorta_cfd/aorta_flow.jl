@@ -362,8 +362,8 @@ for n in 1:N
   # new numbers in the weak form (Pc; the BDF2 coefficients and advecting velocity from step 2): update the
   # kernel operators (re-reads the weak form, reuses tables, pattern and compiled code)
   tupd = @elapsed begin
-    usek && (op = HyperFEMKernels.update(op, kres, kjac))
-    use1 && (op1 = HyperFEMKernels.update(op1, kres, kjac))
+    usek && (op = update(op, kres, kjac))
+    use1 && (op1 = update(op1, kres, kjac))
   end
   tg = tk = tk1 = 0.0
   if useg

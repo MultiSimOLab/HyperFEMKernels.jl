@@ -328,6 +328,7 @@ Arguments the engine cannot read are evaluated by Gridap per cell; if the call c
 at all, Gridap's algorithm is used (with a warning).
 """
 function update_states!(updater, args::CellField...; nthreads::Int=Threads.nthreads())
+    check_nthreads(nthreads)
     written = findall(is_state, args)
     isempty(written) && error("HyperFEMKernels: at least one CellState or KernelState has to be given to update_states!")
     x = args[written[1]].points

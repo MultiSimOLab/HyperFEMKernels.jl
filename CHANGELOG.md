@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **API and diagnostics.**
+  - `residual!`, `jacobian!`, `allocate_residual` and `allocate_jacobian` are exported (Gridap's algebraic interface,
+    which `using Gridap` does not export): a linear problem no longer needs `Gridap.Algebra.` before each call (guide,
+    "A linear problem").
+  - Declared `public` (not exported): the diagnostics `work_summary`, `counters`, `reset_counters!`,
+    `read_env_settings!`, the accessors `same_pattern(op, previous)` and `forms(op)`, and the hooks of the matrix-free
+    solver used by HyperFEM (`MatrixFreeSolverNS`, `linear_converged`, `linear_iterations`, `linear_indefinite`,
+    `set_tolerance!`, `tolerance`, `preconditioner_builds`, `numerical_setup_state`, `numerical_setup_state!`).
+  - `work_summary` also gives, per group, whether it qualifies for one element matrix per cell shape (`uniform`) and
+    its region, and for the operator the value type, the number of regions and threads, and every part assembled by
+    Gridap with where and why (`fallback`; the operator keeps the reasons). `show(op)` prints a one-line summary.
+  - Clear errors: `nthreads < 1` in the constructors (before, a `DivideError` at the first assembly), and `mf * x` on a
+    `MatrixFreeJacobian` that was not prepared (before, zeros). `eigenvalue_bounds(mf, BlockJacobi())` accepts a
+    preconditioner slot (set up at the prepared Jacobian).
+  - Messages: the warning of a part assembled by Gridap names the size of its triangulation, without the repeated
+    prefix; the errors of fields on different subdomains are all `ArgumentError` and no longer cite the closed issue
+    #85; `HFK_DEBUG_LINEAR` says whether it is the residual or the Jacobian.
+  - Every boolean `HFK_*` switch accepts `1`/`0`, `true`/`false`, `yes`/`no`, `on`/`off` (before, `HFK_DEBUG_*=true`
+    did nothing and `HFK_AFFINE_GEOMETRY=maybe` was taken as on); the guide says when each one is read (some at every
+    assembly) and has a "Diagnostics" section. README and docstrings cover complex spaces and fields on different
+    subdomains.
+
 - **Skeleton and interface integrals of complex-valued spaces.** They are compiled instead of going to the Gridap
   fallback, in one region (interior penalty, DG) and between regions (fluid–structure interfaces), point by point
   with the real facet kernels on the real and imaginary parts, as volume integrals; they take the linear-map
@@ -68,7 +90,7 @@
   integrand; a complex integrand on real spaces, a real unknown for a complex operator and a real `b` or `A` are clear
   errors. Helmholtz Q2 64² (Mac, Julia 1.13, 1 thread), Jacobian outside the uniform path: 7.7–8.3 ms with k(x) on
   the Cartesian mesh (Gridap 10.5–10.7 ms), 7.7–8.3 ms on its unstructured copy (Gridap 14.0–14.2 ms), 8.2–8.8 ms on
-  a non-affine mesh (Gridap 9.9–10.0 ms); on the uniform path 0.22 ms (Gridap 1.2 ms). Not yet for complex spaces: the matrix-free Jacobian, `KernelFunctional`, H(div) fields (clear errors) and skeleton integrals (Gridap fallback; compiled since: see above).
+  a non-affine mesh (Gridap 9.9–10.0 ms); on the uniform path 0.22 ms (Gridap 1.2 ms). Not yet for complex spaces: the matrix-free Jacobian, `KernelFunctional`, H(div) fields (clear errors).
 - **One element matrix per cell shape.** When the cells of a Jacobian group are translates of at most 8 shapes
   (detected once from the node coordinates, with the round-off tolerance of the affine-cell detection) and the
   integrand reads only test and trial functions and numbers (no unknown, no data that changes from cell to cell),
@@ -78,10 +100,11 @@
   260 → 3.3 ms, Gridap 40 ms; 3D Q1 24³: 21 → 0.25 ms, Gridap 2.4 ms; P2 tetrahedra 12³: 20 → 0.31 ms; Mac M5 Max,
   Julia 1.13). It also applies to unstructured copies of such meshes and to simplexified ones. Results change at
   round-off level and no longer depend on the number of threads on this path. `HFK_UNIFORM_CELLS=0` disables it.
-- **A field on other cells goes to Gridap.** A multi-field space with a field whose space lives on other cells than
+- **A field on other cells no longer fails.** A multi-field space with a field whose space lives on other cells than
   the first field (a sub-triangulation, or the same cells in another order) made `KernelOperator` fail
   (`BoundsError`) or, with as many cells, assemble a wrong matrix without warning, and `KernelFunctional` read out of
-  bounds. Both are now evaluated entirely by Gridap, with a warning (support: issue #85).
+  bounds. The operator now compiles them by regions ("Fields on different subdomains" above); a functional of them is
+  summed by Gridap, with a warning.
 - **p-multigrid transfers without tasks on one thread.** `prolongate!`/`restrict!` no longer spawn a task for a
   colour handled by one chunk (they allocated ~8 KB per call with one thread).
 - **Docs:** after changing a value the form uses (a number in it, or a value read inside one of its functions), call

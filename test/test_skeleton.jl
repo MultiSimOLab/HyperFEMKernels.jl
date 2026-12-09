@@ -314,7 +314,7 @@ end
     @test length(op2.fallback.rtrians) == 1 && op2.fallback.rtrians[1] === s.Λ && isempty(op2.fallback.jtrians)
 end
 
-@testset "skeletons and interfaces between fields on different subdomains (issue #85)" begin
+@testset "skeletons and interfaces between fields on different subdomains" begin
     model = simplexify(CartesianDiscreteModel((-1, 1, -1, 1), (8, 8)))
     Ω = Triangulation(model)
     r = map(c -> norm(sum(c) / length(c)), get_cell_coordinates(Ω))

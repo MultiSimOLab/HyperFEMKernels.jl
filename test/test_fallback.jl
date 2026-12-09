@@ -11,7 +11,7 @@
 @testset "differential operator on a product with the unknown: its triangulation to Gridap, the skeleton compiled" begin
     for order in (1, 2), simplex in (false, true)
         s = product_gradient_problem(; order, simplex)
-        op = @test_logs (:warn, r"residual on a BodyFittedTriangulation is assembled by Gridap") (:warn, r"Jacobian on a BodyFittedTriangulation is assembled by Gridap") match_mode = :any KernelOperator(s.res, s.jac, s.p.U, s.p.V)
+        op = @test_logs (:warn, r"residual on a BodyFittedTriangulation of \d+ cells is assembled by Gridap") (:warn, r"Jacobian on a BodyFittedTriangulation of \d+ cells is assembled by Gridap") match_mode = :any KernelOperator(s.res, s.jac, s.p.U, s.p.V)
         @test !isempty(op.rgroups) && all(g -> g isa HK.SkeletonGroup, op.rgroups)   # the skeleton classes
         @test !isempty(op.jgroups) && all(g -> g isa HK.SkeletonGroup, op.jgroups)
         @test op.fallback.rtrians == [s.p.Ω] && op.fallback.jtrians == [s.p.Ω]
@@ -65,9 +65,11 @@ end
     extra(u, v) = ∫(∇(v) ⋅ ∇(u * u))p.dΩ
     res(u, v) = p.res(u, v) + extra(u, v)
     jac = p.jac
-    op = @test_logs (:warn, r"residual on a BodyFittedTriangulation is assembled by Gridap") KernelOperator(res, jac, p.U, p.V)
+    op = @test_logs (:warn, r"residual on a BodyFittedTriangulation of \d+ cells is assembled by Gridap") KernelOperator(res, jac, p.U, p.V)
     @test op.fallback.rtrians == [p.Ω] && isempty(op.fallback.jtrians)
     @test isempty(op.rgroups) && !isempty(op.jgroups)
+    fb = only(HK.work_summary(op).fallback)                  # where and why, kept in the operator
+    @test fb.kind === :residual && occursin("$(num_cells(p.Ω)) cells", fb.location) && !startswith(fb.why, "HyperFEMKernels")
     c = check(res, jac, p.U, p.V, randx(p.U); op)
     @test c.res < TOL && c.jac < TOL
     # residual without the fallback term and with: the difference is that term
@@ -113,6 +115,8 @@ end
     mk(α) = (((u, λ), (v, μ)) -> ∫(∇(v) ⋅ ∇(u) - v)dΩ + ∫(μ * u + v * λ - α * μ)dΓ,
              ((u, λ), (du, dλ), (v, μ)) -> ∫(∇(v) ⋅ ∇(du))dΩ + ∫(μ * du + v * dλ)dΓ)
     op = fallback_op(KernelOperator, mk(1.0)..., X, Y)
+    @test HK.work_summary(op).regions == 0 && length(HK.work_summary(op).fallback) == 2
+    @test occursin("2 parts assembled by Gridap", sprint(show, op))
     x = randx(X)
     c = check(mk(1.0)..., X, Y, x; op)
     @test c.res < TOL && c.jac < TOL
@@ -124,7 +128,7 @@ end
     @test reldiff(mf * dx, Algebra.jacobian(op, x) * dx) < TOL
 end
 
-@testset "fields on other cells, or on the same cells in another order: compiled by regions; a functional of them is summed by Gridap (issue #85)" begin
+@testset "fields on other cells, or on the same cells in another order: compiled by regions; a functional of them is summed by Gridap" begin
     model = CartesianDiscreteModel((0, 1, 0, 1), (8, 6))
     # as many cells as the first field, but other cells or the same cells in another order (they gave a wrong matrix
     # without warning before the fields were numbered by regions)
@@ -140,7 +144,7 @@ end
         cc_ = check(rc, jc, Xc, Yc, xc; op=opc)
         @test cc_.res < TOL && cc_.jac < TOL
         fc(xh) = ∫(xh[1] * xh[2])dΩc                # a KernelFunctional on the same space: summed by Gridap
-        J = fallback_op(KernelFunctional, fc, Xc)
+        J = @test_logs (:warn, r"^(?!.*work_summary).*summed by Gridap"s) match_mode = :any KernelFunctional(fc, Xc)
         @test J(xc) ≈ sum(fc(FEFunction(Xc, xc))) rtol = TOL
     end
 end

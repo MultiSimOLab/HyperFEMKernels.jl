@@ -247,6 +247,8 @@ end
 end
 
 function LinearAlgebra.mul!(y::AbstractVector, mf::MatrixFreeJacobian, dx::AbstractVector)
+    length(mf.x) == size(mf, 2) ||
+        error("HyperFEMKernels: the MatrixFreeJacobian has not been prepared (call prepare!(mf, x) or jacobian!(mf, op, x) first)")
     fill!(y, 0.0)
     op = mf.op
     for (gi, g) in enumerate(op.jgroups)

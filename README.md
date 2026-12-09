@@ -20,6 +20,9 @@ in parallel over the cells. Gridap still owns the mesh, the `FESpace`s, boundary
 - **Same results as Gridap**, checked to machine precision (`check`).
 - **Volume, boundary and skeleton integrals**, second derivatives (`∇∇`, `Δ`), Lagrangian and
   Raviart–Thomas spaces, multi-field problems, manifold triangulations.
+- **Complex-valued spaces** (time-harmonic problems: Helmholtz, PML, complex moduli), on the same kernels.
+- **Fields on different subdomains** (a pressure in the fluid, a displacement in the solid) with the interfaces
+  between them.
 - **Threads without allocations** in the element kernels; cheap `update` of load factors and
   parameters without recompiling.
 - **Matrix-free Jacobian** with sum factorisation, matrix-free Newton and p-multigrid.
@@ -115,6 +118,8 @@ run with both backends as part of the test suite.
 - Shared-memory parallelism (threads); distributed (GridapDistributed) and GPU runs are design targets.
 - Nédélec (`H(curl)`) spaces are not supported yet; some integrals (e.g. Raviart–Thomas on skeletons)
   go to the Gridap fallback.
+- Complex-valued spaces: not yet with the matrix-free Jacobian, `KernelFunctional` or H(div) fields. Fields on
+  different subdomains: not yet with the matrix-free Jacobian, `BlockJacobi`, p-multigrid or H(div) fields.
 - Gridap is restricted to the 0.20 series, because the engine reads Gridap's internal expression tree.
 
 Details in the [user guide](docs/guide/README.md#current-scope).

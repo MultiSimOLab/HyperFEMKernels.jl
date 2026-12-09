@@ -76,6 +76,7 @@ one dispatch per level per call.
 """
 function PLevels(spaces::AbstractVector, res, jac; coarse_solver::Algebra.LinearSolver=LUSolver(), coarse_every::Int=1,
                  nthreads::Int=Threads.nthreads())
+    check_nthreads(nthreads)
     L = length(spaces)
     L ≥ 2 || throw(ArgumentError("HyperFEMKernels: PLevels needs at least two levels (fine and coarse)"))
     coarse_every ≥ 1 || throw(ArgumentError("HyperFEMKernels: PLevels: coarse_every must be ≥ 1"))

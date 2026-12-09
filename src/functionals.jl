@@ -24,8 +24,9 @@ Cell, boundary and skeleton integrals (e.g. the energy `½ ∫ c ⟦∇u⟧:⟦�
 evaluated by the kernels.
 
 Contributions the kernels cannot read are summed by Gridap (`:sum` only; `:min`/`:max` need every
-contribution in the kernels). [`update`](@ref) gives a functional with another `f` on the same
-space reusing the tables.
+contribution in the kernels); so is a functional of fields on different subdomains. Complex-valued spaces are not
+supported yet (clear error). [`update`](@ref) gives a functional with another `f` on the same space reusing the
+tables.
 """
 struct KernelFunctional{F,US}
     f::F
@@ -44,6 +45,7 @@ end
 
 function KernelFunctional(f, U::FESpace; reduce::Symbol=:sum, nthreads::Int=Threads.nthreads())
     reduce in (:sum, :min, :max) || throw(ArgumentError("HyperFEMKernels: KernelFunctional: reduce must be :sum, :min or :max (got :$reduce)"))
+    check_nthreads(nthreads)
     Us = field_spaces(U)
     space_value_type(Us) === Float64 ||
         throw(ArgumentError("HyperFEMKernels: KernelFunctional does not support complex-valued spaces yet"))
@@ -86,7 +88,7 @@ function _check_functional(groups, fb, reduce)
     end
     if !isempty(fb)
         reduce === :sum || error("HyperFEMKernels: KernelFunctional with reduce = :$reduce needs every contribution in the kernels: " *
-                                 join(("$(t): $why" for (t, why) in fb), "; "))
+                                 join(("$(fallback_where(t, "the whole functional")): $(strip_prefix(why))" for (t, why) in fb), "; "))
         warn_fallback("functional", fb)
     end
 end
