@@ -6,7 +6,8 @@
 # products with interleaved parts, point by point, several cell shapes); complex data reduced to real values in a
 # real form; the linear-map shortcut and the factorised Jacobian with complex values (data, a PML tensor, the
 # linearity guard); skeleton integrals in one region (interior penalty) and interfaces between fields on different
-# subdomains; and the clear errors of what is not compiled for complex spaces yet.
+# subdomains (a field absent on a side is a complex zero); the unknown captured with complex values; and the clear
+# errors of what is not compiled for complex spaces yet.
 
 jac_paths(op) = [g.path for g in HK.work_summary(op).groups if g.kind === :jacobian]
 
@@ -341,4 +342,29 @@ end
     @test all(==(:duals), skel_paths(opd, :jacobian))
     cd = check(mk(2.0 + 0.2im, 0.7 - 0.3im)..., X, Y, x; op=opd)
     @test cd.res < TOL && cd.jac < TOL
+    # a field absent on a side of a facet is a complex zero there (`sqrt(-1 + 0im)`, an error with a real zero), in
+    # the operator (only the residual has the term) and in a functional
+    Λ = SkeletonTriangulation(model); dΛ = Measure(Λ, 4); r0, j0 = mk(2.0 + 0.2im, 0.7 - 0.3im)
+    rz(x, y) = r0(x, y) + ∫((sqrt ∘ (x[3].⁻ - 1.0)) * y[3].⁺)dΛ
+    opz = @test_logs (:warn, r"taken as zero") match_mode = :any KernelOperator(rz, j0, X, Y; nthreads=1)
+    @test nofallback_c(opz) && reldiff(Algebra.residual(opz, x), Algebra.residual(get_algebraic_operator(FEOperator(rz, j0, X, Y)), x)) < TOL
+    HK.reset_counters!(); opz2 = update(opz, rz, j0)          # the fast path applies the complex zero again
+    @test HK.counters()[:update_fast] == 1 && reldiff(Algebra.residual(opz2, x), Algebra.residual(opz, x)) < TOL
+    fz((p, u, pa),) = ∫(abs2 ∘ (sqrt ∘ (pa.⁻ - 1.0)))dΛ
+    Jz = @test_logs (:warn, r"taken as zero") match_mode = :any KernelFunctional(fz, X)
+    @test isempty(Jz.fallback) && isapprox(Jz(x), sum(fz(FEFunction(X, x))); rtol=TOL)
+end
+
+@testset "complex: the unknown is captured with complex values (functions that fail or have no method for a real zero)" begin
+    h = helmholtz_complex(); x = randn(ComplexF64, num_free_dofs(h.U))
+    gz(z::Complex) = z * z + 1                               # no method for a real argument
+    dsq(z) = 0.5 / sqrt(z - 1.0)
+    r(p, q) = ∫(((sqrt ∘ (p - 1.0)) + (gz ∘ p)) * q)h.dΩ     # sqrt(0.0 - 1.0) is an error
+    j(p, dp, q) = ∫(((dsq ∘ p) + 2.0 * p) * (dp * q))h.dΩ
+    op = @test_logs KernelOperator(r, j, h.U, h.V)
+    c = check(r, j, h.U, h.V, x; op)
+    @test nofallback_c(op) && c.res < TOL && c.jac < TOL
+    fs(p) = ∫(sqrt ∘ (p - 1.0))h.dΩ
+    J = @test_logs KernelFunctional(fs, h.U)
+    @test isempty(J.fallback) && isapprox(J(x), sum(fs(FEFunction(h.U, x))); rtol=TOL)
 end

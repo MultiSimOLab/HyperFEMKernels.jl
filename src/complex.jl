@@ -625,13 +625,14 @@ complex_leaf_type(::Type{T}) where {T} = T
 "Cells of a group of a functional on complex spaces: values by parts with the real tables, the integrand in complex."
 function functional_cells(R::Val, fun::KernelFunctional{F,US,T}, g::Group, x::AbstractVector{<:Complex}, dvals, auxd,
                           cells) where {F,US,T}
-    ndl = fun.ndl
+    reg = group_region(fun, g)
+    fields, ndl = reg.fields, reg.ndl
     xl, xr, xi = zeros(ComplexF64, ndl), zeros(ndl), zeros(ndl)
     tables, locs, pf = g.tables, g.locs, g.pf
     hu = hess_use(g)
     acc = _init(R, T)
     for cell in cells
-        gather_cell!(xl, fun.fields, x, dvals, g.cellmap[cell])
+        gather_cell!(xl, fields, x, dvals, g.cellmap[cell])
         split_values!(xr, xi, xl)
         cg = cell_geometry(g.geo, cell)
         for q in 1:g.geo.np
@@ -649,16 +650,17 @@ end
 "Facets of a skeleton class of a functional on complex spaces."
 function functional_cells(R::Val, fun::KernelFunctional{F,US,T}, g::SkeletonGroup, x::AbstractVector{<:Complex}, dvals, auxd,
                           lfacets) where {F,US,T}
-    ndl = fun.ndl
-    xl, xr, xi = zeros(ComplexF64, 2ndl), zeros(2ndl), zeros(2ndl)
-    tables, locs, pf = g.tables, g.locs, g.pf
     skel, facets = g.skel, g.facets
+    rp, rm = fun.regions[skel.pair[1]], fun.regions[skel.pair[2]]
+    ndl, n2 = rp.ndl, rp.ndl + rm.ndl
+    xl, xr, xi = zeros(ComplexF64, n2), zeros(n2), zeros(n2)
+    tables, locs, pf = g.tables, g.locs, g.pf
     hu = hess_use(g)
     acc = _init(R, T)
     for lf in lfacets
         f = facets[lf]
-        gather_cell!(xl, fun.fields, x, dvals, skel.cells[1, f])
-        gather_cell!(xl, fun.fields, x, dvals, skel.cells[2, f], ndl)
+        gather_cell!(xl, rp.fields, x, dvals, skel.cells[1, f])
+        gather_cell!(xl, rm.fields, x, dvals, skel.cells[2, f], ndl)
         split_values!(xr, xi, xl)
         cgs = cell_geometries(g, lf)
         for q in 1:g.geo.np

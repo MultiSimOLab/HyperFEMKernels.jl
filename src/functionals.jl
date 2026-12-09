@@ -23,17 +23,21 @@ type of the space.
   measure, without weights (the injectivity step `min_q α(∇u_q, ∇du_q)` of `InjectivityLS`); real integrands only.
 
 Cell, boundary and skeleton integrals (e.g. the energy `½ ∫ c ⟦∇u⟧:⟦∇u⟧ dΛ` of a jump penalty) are
-evaluated by the kernels.
+evaluated by the kernels. The fields of a multi-field space may live on different subdomains: the functional is
+compiled by regions as the operator (`KernelOperator`), with the interfaces between regions; a field on a side of a
+facet where its space is not defined is zero there, as in Gridap, with a warning.
 
 Contributions the kernels cannot read are summed by Gridap (`:sum` only; `:min`/`:max` need every
-contribution in the kernels); so is a functional of fields on different subdomains. A complex integrand on real
+contribution in the kernels); so are an integral that uses a field on cells where its space is not defined (Gridap
+takes it as zero there) and a functional of fields on different subdomains that the kernels cannot number by regions
+(H(div) fields, cells of several types). A complex integrand on real
 spaces is an error. [`update`](@ref) gives a functional with another `f` on the same space reusing the tables.
 """
 struct KernelFunctional{F,US,T}       # T: type of the integrand and of `fun(x)` (`Float64` or `ComplexF64`)
     f::F
     U::US
-    fields::Vector{FieldLayout}
-    ndl::Int
+    regions::Vector{Region}   # numbering per region (`regions.jl`); one region: every field on every cell; none: summed by Gridap
+    rmap::RegionMap
     groups::Vector{Any}
     reduce::Symbol
     nthreads::Int
@@ -55,37 +59,50 @@ function KernelFunctional(f, U::FESpace; reduce::Symbol=:sum, nthreads::Int=Thre
     end
     trian = get_triangulation(Us[1])
     D = num_point_dims(trian)
-    ncells = num_cells(trian)
-    why = different_cells(collect(Us), length(Us))
+    why = unsupported_spaces(Us, Us)                # as the operator: fields on cells of another dimension
+    regions, rmap = Region[], RegionMap()
+    if why === nothing
+        try
+            regions, rmap, _ = field_regions(Us, Us)    # regions.jl: one region when every field is on every cell
+        catch e     # fields on different subdomains the kernels cannot number (cells of several types, scaled dofs)
+            (e isa ErrorException && !same_cells(Us)) || rethrow()
+            why = e.msg
+        end
+        by_regions(regions, length(Us)) && any(r -> any(has_signs, r.fields), regions) &&
+            (why = "H(div) fields on different subdomains")
+    end
     if why !== nothing                              # summed entirely by Gridap (see `gridap_operator`)
         fb = Tuple{Any,String}[(:all, why)]
         T = functional_type(Form[], f, U, fb, Tv)
         _check_functional(Any[], fb, reduce, T)
-        return KernelFunctional{typeof(f),typeof(U),T}(f, U, FieldLayout[], 0, Any[], reduce, nthreads, false, Any[:all],
+        return KernelFunctional{typeof(f),typeof(U),T}(f, U, Region[], RegionMap(), Any[], reduce, nthreads, false, Any[:all],
                                                        SkeletonData[], false, signature(Form[], fb))
     end
-    fields = FieldLayout[]
-    uoff, loc = 0, 0
-    for su in Us
-        nd = length(testitem(get_cell_dof_ids(su)))
-        ids = cell_dof_matrix(su, nd)
-        push!(fields, FieldLayout(ids, ids, uoff, uoff, loc, nd, cell_signs(su, nd); field=length(fields) + 1))
-        uoff += num_free_dofs(su)
-        loc += nd
-    end
-    Tv === ComplexF64 && any(has_signs, fields) &&
+    signed = any(r -> any(has_signs, r.fields), regions)
+    Tv === ComplexF64 && signed &&
         throw(ArgumentError("HyperFEMKernels: KernelFunctional does not support H(div) fields with complex values yet"))
     forms, fb = capture(f, probes(U, :unknown))
     sig = signature(forms, fb)
     T = functional_type(forms, f, U, fb, Tv)
-    colors = [Int32.(1:ncells)]                     # a reduction has no races: one colour (cells and facets)
     skel = SkeletonData[]
-    groups = compile_groups(forms, U, Tuple(fl.loc for fl in fields), D, colors; linear_maps=false, fallback=fb, skel, fields, ndl=loc,
-                            facet_colors=false)
+    groups = functional_groups(forms, U, D, regions, rmap, Any[], fb, skel, SkeletonData[])
     _check_functional(groups, fb, reduce, T)
-    KernelFunctional{typeof(f),typeof(U),T}(f, U, fields, loc, groups, reduce, nthreads, false, Any[t for (t, _) in fb], skel,
-                                            any(has_signs, fields), sig)
+    KernelFunctional{typeof(f),typeof(U),T}(f, U, regions, rmap, groups, reduce, nthreads, false, Any[t for (t, _) in fb], skel,
+                                            signed, sig)
 end
+
+"The groups of a functional: one colour (a reduction has no races) over the cells of all the regions; by regions as the operator's."
+function functional_groups(forms, U, D, regions, rmap, previous, fb, skel, previous_skel)
+    one = !by_regions(regions, length(field_spaces(U))) && !isempty(regions)
+    fields, ndl = one ? (regions[1].fields, regions[1].ndl) : (FieldLayout[], 0)
+    colors = [Int32.(1:sum(region_ncells, regions; init=0))]     # no cells at all: no regions
+    compile_groups(forms, U, Tuple(fl.loc for fl in fields), D, colors, previous; linear_maps=false, fallback=fb, skel, previous_skel,
+                   fields, ndl, facet_colors=false, regions, rmap, strict=false)
+end
+
+"Size of the element vector of the cells of a group (a skeleton class: of its plus cells), for the work estimate."
+group_ndl(regions::Vector{Region}, g::Group) = regions[g.region].ndl
+group_ndl(regions::Vector{Region}, g::SkeletonGroup) = regions[g.skel.pair[1]].ndl
 
 function _check_functional(groups, fb, reduce, T)
     reduce === :sum || T === Float64 ||
@@ -109,31 +126,27 @@ form `fun` was built from (see `signature`) the groups are rebound (compiled cod
 buffers reused: `rebind`); otherwise they are compiled again reusing the tables and geometry.
 """
 function update(fun::KernelFunctional{F0,US,T0}, f) where {F0,US,T0}
-    isempty(fun.fields) && return KernelFunctional(f, fun.U; reduce=fun.reduce, nthreads=fun.nthreads)   # summed by Gridap
+    isempty(fun.regions) && return KernelFunctional(f, fun.U; reduce=fun.reduce, nthreads=fun.nthreads)   # summed by Gridap
     U = fun.U
     D = num_point_dims(get_triangulation(field_spaces(U)[1]))
     forms, fb = capture(f, probes(U, :unknown))
     sig = signature(forms, fb)
-    colors = [Int32.(1:num_cells(get_triangulation(field_spaces(U)[1])))]
-    locs = Tuple(fl.loc for fl in fun.fields)
     debug_update() && println("HyperFEMKernels: update of a KernelFunctional (", sig == fun.sig ? "fast path" : "full path; $(signature_diff(sig, fun.sig))", ")")
     if sig == fun.sig
         groups = rebind_groups(fun.groups, forms)
-        check_rebind() && verify_rebind(groups, compile_groups(forms, U, locs, D, colors, fun.groups; linear_maps=false, fallback=copy(fb),
-                                                               skel=SkeletonData[], previous_skel=fun.skel, fields=fun.fields, ndl=fun.ndl,
-                                                               facet_colors=false), "functional")
+        check_rebind() && verify_rebind(groups, functional_groups(forms, U, D, fun.regions, fun.rmap, fun.groups, copy(fb), SkeletonData[],
+                                                                  fun.skel), "functional")
         # same structure: the compiled terms keep their type; the part Gridap sums may change it
         T = isempty(fb) ? T0 : functional_type(forms, f, U, fb, space_value_type(field_spaces(U)))
         isempty(fb) || _check_functional(Any[], Tuple{Any,String}[], fun.reduce, T)
-        return KernelFunctional{typeof(f),US,T}(f, U, fun.fields, fun.ndl, groups, fun.reduce, fun.nthreads, fun.cache_aux, fun.fallback,
+        return KernelFunctional{typeof(f),US,T}(f, U, fun.regions, fun.rmap, groups, fun.reduce, fun.nthreads, fun.cache_aux, fun.fallback,
                                                 fun.skel, fun.signed, sig)
     end
     T = functional_type(forms, f, U, fb, space_value_type(field_spaces(U)))
     skel = SkeletonData[]
-    groups = compile_groups(forms, U, locs, D, colors, fun.groups; linear_maps=false, fallback=fb, skel, previous_skel=fun.skel,
-                            fields=fun.fields, ndl=fun.ndl, facet_colors=false)
+    groups = functional_groups(forms, U, D, fun.regions, fun.rmap, fun.groups, fb, skel, fun.skel)
     _check_functional(groups, fb, fun.reduce, T)
-    KernelFunctional{typeof(f),US,T}(f, U, fun.fields, fun.ndl, groups, fun.reduce, fun.nthreads, fun.cache_aux, Any[t for (t, _) in fb],
+    KernelFunctional{typeof(f),US,T}(f, U, fun.regions, fun.rmap, groups, fun.reduce, fun.nthreads, fun.cache_aux, Any[t for (t, _) in fb],
                                      skel, fun.signed, sig)
 end
 
@@ -143,25 +156,34 @@ read (the unknown complex on complex spaces, `functional_node_type`) and from th
 """
 function functional_type(forms::Vector{Form}, f, U, fb, Tv)
     if Tv === Float64
-        (has_complex_output(forms) || (!isempty(fb) && fallback_value_type(f, U, fb) !== Float64)) &&
+        (has_complex_output(forms) || (!isempty(fb) && fallback_value_type(f, U, fb, Tv) !== Float64)) &&
             throw(ArgumentError("HyperFEMKernels: the integrand of the functional is complex: use FE spaces with complex values " *
                                 "(`TestFESpace(...; vector_type = Vector{ComplexF64})`)"))
         return Float64
     end
     T = mapreduce(fm -> mapreduce(t -> functional_node_type(t.expr), promote_type, fm.terms; init=Float64), promote_type, forms;
                   init=Float64)
-    isempty(fb) || (T = promote_type(T, fallback_value_type(f, U, fb)))
+    isempty(fb) || (T = promote_type(T, fallback_value_type(f, U, fb, Tv)))
     T === Float64 || T === ComplexF64 ||
         error("HyperFEMKernels: the type of the integrand of the functional is not Float64 or ComplexF64 (inferred: $T)")
     T
 end
 
-"Type of the contributions of `f` that Gridap sums (`fb`: triangulations, or `:all`), read from Gridap's cell arrays at zero."
-function fallback_value_type(f, U, fb)
-    dc = f(FEFunction(U, zero_free_values(U)))
-    any(p -> first(p) === :all, fb) || (dc = restrict(dc, Any[t for (t, _) in fb]))
-    T = mapreduce(eltype, promote_type, values(dc.dict); init=Union{})
-    isconcretetype(T) ? T : typeof(sum(dc))
+"""
+Type of the contributions of `f` that Gridap sums (`fb`: triangulations, or `:all`), read from Gridap's cell arrays at
+zero. An integrand that cannot be evaluated at zero (`sqrt ∘ (u - 1.0)` on real spaces) is taken with the value type
+of the spaces, `Tv`.
+"""
+function fallback_value_type(f, U, fb, Tv)
+    try
+        dc = f(FEFunction(U, zero_free_values(U)))
+        any(p -> first(p) === :all, fb) || (dc = restrict(dc, Any[t for (t, _) in fb]))
+        T = mapreduce(eltype, promote_type, values(dc.dict); init=Union{})
+        isconcretetype(T) ? T : typeof(sum(dc))
+    catch err
+        err isa InterruptException && rethrow()
+        Tv
+    end
 end
 
 _init(::Val{:sum}, ::Type{T}) where {T} = zero(T)
@@ -186,7 +208,7 @@ function _evaluate(R::Val, fun::KernelFunctional{F,US,T}, x::AbstractVector) whe
         auxd = aux_data(fun, g)
         for cells in g.colors                 # a reduction has no races: the colours are only a partition
             isempty(cells) && continue
-            work = length(cells) * g.geo.np * fun.ndl
+            work = length(cells) * g.geo.np * group_ndl(fun.regions, g)::Int
             nchunks = clamp(work ÷ WORK_PER_TASK[], 1, min(fun.nthreads, length(cells)))
             if nchunks == 1
                 acc = _combine(R, acc, functional_cells(R, fun, g, x, dvals, auxd, cells))
@@ -204,14 +226,19 @@ function _evaluate(R::Val, fun::KernelFunctional{F,US,T}, x::AbstractVector) whe
     if !isempty(fun.fallback)
         dc = fun.f(FEFunction(fun.U, x))
         any(t -> t === :all, fun.fallback) || (dc = restrict(dc, fun.fallback))
-        acc = _combine(R, acc, sum(dc))
+        s = sum(dc)
+        T === Float64 && s isa Complex &&      # its type could not be read at zero when the functional was built
+            throw(ArgumentError("HyperFEMKernels: the integrand of the functional is complex: use FE spaces with complex values " *
+                                "(`TestFESpace(...; vector_type = Vector{ComplexF64})`)"))
+        acc = _combine(R, acc, s)
     end
     acc::T
 end
 
 function functional_cells(R::Val, fun::KernelFunctional{F,US,T}, g::Group{NSV,NSU,PF,TT,AUX,SV,SU,D}, x, dvals, auxd,
                           cells) where {F,US,T,NSV,NSU,PF,TT,AUX,SV,SU,D}
-    ndl = fun.ndl
+    reg = group_region(fun, g)
+    fields, ndl = reg.fields, reg.ndl
     xl = zeros(ndl)
     sg = zeros(ndl)
     signed = fun.signed
@@ -219,8 +246,8 @@ function functional_cells(R::Val, fun::KernelFunctional{F,US,T}, g::Group{NSV,NS
     acc = _init(R, T)
     for cell in cells
         sc = g.cellmap[cell]
-        gather_cell!(xl, fun.fields, x, dvals, sc)
-        signed && apply_signs!(xl, cell_signs!(sg, fun.fields, sc), ndl)
+        gather_cell!(xl, fields, x, dvals, sc)
+        signed && apply_signs!(xl, cell_signs!(sg, fields, sc), ndl)
         hu = hess_use(g)
         cg = cell_geometry(g.geo, cell)
         for q in 1:g.geo.np
@@ -238,16 +265,17 @@ end
 "Facets `lfacets` (local indices of the class) of a skeleton class: both cells gathered, the integrand at the facet points."
 function functional_cells(R::Val, fun::KernelFunctional{F,US,T}, g::SkeletonGroup{NSV,NSU,PF,TT,AUX,SV,SU,D}, x, dvals, auxd,
                           lfacets) where {F,US,T,NSV,NSU,PF,TT,AUX,SV,SU,D}
-    ndl = fun.ndl
-    xl = zeros(2ndl)
-    tables, locs, pf = g.tables, g.locs, g.pf
     skel, facets = g.skel, g.facets
+    rp, rm = fun.regions[skel.pair[1]], fun.regions[skel.pair[2]]   # numbering of the plus and of the minus cells
+    ndl = rp.ndl
+    xl = zeros(ndl + rm.ndl)
+    tables, locs, pf = g.tables, g.locs, g.pf
     hu = hess_use(g)
     acc = _init(R, T)
     for lf in lfacets
         f = facets[lf]
-        gather_cell!(xl, fun.fields, x, dvals, skel.cells[1, f])
-        gather_cell!(xl, fun.fields, x, dvals, skel.cells[2, f], ndl)
+        gather_cell!(xl, rp.fields, x, dvals, skel.cells[1, f])
+        gather_cell!(xl, rm.fields, x, dvals, skel.cells[2, f], ndl)
         cgs = cell_geometries(g, lf)
         for q in 1:g.geo.np
             dS, iJs, Φs = side_geometry(g, cgs, q, lf, hu)

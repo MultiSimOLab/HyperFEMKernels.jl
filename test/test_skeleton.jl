@@ -352,6 +352,11 @@ end
                 b = allocate_residual(op, x); A = allocate_jacobian(op, x)
                 residual!(b, op, x); jacobian!(A, op, x)
                 @test all(a -> a.bytes == 0, HK.allocations(op, x))
+                # a functional on all the facets: the DG field is absent on one side of some facets (zero there) and on
+                # both sides of others (the integrand at zero)
+                fs((p, u, s),) = ∫(jump(s) * jump(s) + (cos ∘ mean(s)))dΛ
+                Js = @test_logs (:warn, r"taken as zero") match_mode = :any KernelFunctional(fs, X)
+                @test isempty(Js.fallback) && isapprox(Js(x), sum(fs(FEFunction(X, x))); rtol=TOL)
                 op2 = HK.update(op, mk(1.3)...)                         # fast path
                 @test check(mk(1.3)..., X, Y, x; op=op2).jac < TOL
                 r3(x, y) = mk(0.7)[1](x, y) + ∫(jump(y[1]) * jump(x[1]))dΛ4     # another structure: full path

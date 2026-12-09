@@ -120,6 +120,7 @@ run with both backends as part of the test suite.
   go to the Gridap fallback.
 - Complex-valued spaces: not yet with the matrix-free Jacobian or H(div) fields. Fields on
   different subdomains: not yet with the matrix-free Jacobian, `BlockJacobi`, p-multigrid or H(div) fields.
+  `KernelFunctional` works on both (complex values, fields on different subdomains).
 - Gridap is restricted to the 0.20 series, because the engine reads Gridap's internal expression tree.
 
 Details in the [user guide](docs/guide/README.md#current-scope).

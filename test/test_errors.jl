@@ -5,6 +5,11 @@
     # mismatched number of fields
     c = coupled_3d()
     @test_throws ErrorException KernelOperator(c.res, c.jac, c.U, p.V)
+    # a term without test function (also inside a sum), or a Jacobian term without test or trial function
+    @test_throws ArgumentError KernelOperator((u, v) -> ∫(u * v + u * u)p.dΩ, p.jac, p.U, p.V)
+    @test_throws ArgumentError KernelOperator(p.res, (u, du, v) -> ∫(u * du)p.dΩ, p.U, p.V)
+    @test_throws ArgumentError KernelOperator(p.res, (u, du, v) -> ∫(∇(du) ⋅ ∇(v) + u * v)p.dΩ, p.U, p.V)
+    @test_throws ArgumentError update(KernelOperator(p.res, p.jac, p.U, p.V), (u, v) -> ∫(u * u)p.dΩ, p.jac)
 end
 
 @testset "check reports relative differences" begin

@@ -149,7 +149,7 @@ end
                                                    MultiFieldFESpace([U, U0]), MultiFieldFESpace([V, V0]))
 end
 
-@testset "three fields on four regions, volume and boundary integrals, real and complex" begin
+@testset "three fields on four regions, volume and boundary integrals and a functional, real and complex" begin
     model = simplexify(CartesianDiscreteModel((-1, 1, -1, 1), (8, 8)))
     Ω = Triangulation(model)
     r = map(c -> norm(sum(c) / length(c)), get_cell_coordinates(Ω))
@@ -182,5 +182,32 @@ end
         @test HK.counters().update_fast == 1
         c2 = check(mk(k2)..., X, Y, x; op=op2)
         @test c2.res < TOL && c2.jac < TOL
+        # a functional of the three fields, compiled by regions: an integral across two regions, a Biot-like one, the
+        # boundary and a fluid–structure interface; no warning and nothing summed by Gridap
+        Γw = InterfaceTriangulation(Ωw, Ωc); nw = get_normal_vector(Γw).⁺; dΓw = Measure(Γw, 4)
+        sqv(v) = sum(abs2, v.data)
+        fJ(k) = ((p, u, pa),) -> ∫(k * (abs2 ∘ p) + (sqv ∘ ∇(p)))dΩp + ∫(p * (conj ∘ (∇ ⋅ u)) + sqv ∘ u)dΩc +
+                                 ∫(g * (abs2 ∘ p))dΓ + ∫(p.⁺ * (conj ∘ (u.⁻ ⋅ nw)))dΓw + ∫(abs2 ∘ pa)dΩa
+        xh = FEFunction(X, x)
+        J = @test_logs KernelFunctional(fJ(k1), X; nthreads=1)
+        @test isempty(J.fallback) && length(J.regions) == 4
+        v = J(x)
+        @test v isa Tv && isapprox(v, sum(fJ(k1)(xh)); rtol=TOL)
+        @test isapprox(update(J, fJ(k2))(x), sum(fJ(k2)(xh)); rtol=TOL)
+        Γa = InterfaceTriangulation(Ωa, Ωs); na = get_normal_vector(Γa).⁺; dΓa = Measure(Γa, 4)
+        fJ3(xx) = fJ(k2)(xx) + ∫(sqv ∘ xx[2])dΩs + ∫(abs2 ∘ (xx[3].⁺ - (xx[2].⁻ ⋅ na)))dΓa     # another form: the full path of `update`,
+        @test isapprox(update(J, fJ3)(x), sum(fJ3(xh)); rtol=TOL)                                # a volume term and an interface more
+        w0 = HK.WORK_PER_TASK[]; HK.WORK_PER_TASK[] = 1          # a task per chunk of cells of every group
+        try
+            @test isapprox(KernelFunctional(fJ(k1), X; nthreads=4)(x), v; rtol=TOL)
+        finally
+            HK.WORK_PER_TASK[] = w0
+        end
+        gJ = J.groups[1]; dv = [get_dirichlet_dof_values(s) for s in HK.field_spaces(X)]; ax = HK.aux_data(J, gJ)
+        call, c1 = gJ.colors[1], gJ.colors[1][1:1]
+        HK.functional_cells(Val(:sum), J, gJ, x, dv, ax, call)
+        @test (@allocated HK.functional_cells(Val(:sum), J, gJ, x, dv, ax, c1)) == (@allocated HK.functional_cells(Val(:sum), J, gJ, x, dv, ax, call))
+        Jmax = KernelFunctional(((p, u, pa),) -> ∫(abs2 ∘ p)dΩp, X; reduce=:max)      # an extremum across two regions
+        @test Jmax(x) ≈ maximum(maximum, (abs2 ∘ xh[1])(get_cell_points(dΩp.quad))) rtol = TOL
     end
 end

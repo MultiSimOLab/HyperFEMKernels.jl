@@ -126,9 +126,14 @@ end
     opm = fallback_op((a...) -> KernelOperator(a...; jacobian=:matrixfree), mk(1.0)..., X, Y)
     mf = MatrixFreeJacobian(opm); prepare!(mf, x); dx = randn(length(x))
     @test reldiff(mf * dx, Algebra.jacobian(op, x) * dx) < TOL
+    fm(α) = ((u, λ),) -> ∫(u * u)dΩ + ∫(α * (λ * u))dΓ         # a functional of them: summed entirely by Gridap, also after `update`
+    J = @test_logs (:warn, r"another dimension") KernelFunctional(fm(1.0), X)
+    @test J.fallback == Any[:all] && J(x) ≈ sum(fm(1.0)(FEFunction(X, x)))
+    J2 = @test_logs (:warn, r"another dimension") update(J, fm(2.0))
+    @test J2(x) ≈ sum(fm(2.0)(FEFunction(X, x)))
 end
 
-@testset "fields on other cells, or on the same cells in another order: compiled by regions; a functional of them is summed by Gridap" begin
+@testset "fields on other cells, or on the same cells in another order: compiled by regions, also a functional of them" begin
     model = CartesianDiscreteModel((0, 1, 0, 1), (8, 6))
     # as many cells as the first field, but other cells or the same cells in another order (they gave a wrong matrix
     # without warning before the fields were numbered by regions)
@@ -143,8 +148,24 @@ end
         xc = randx(Xc)
         cc_ = check(rc, jc, Xc, Yc, xc; op=opc)
         @test cc_.res < TOL && cc_.jac < TOL
-        fc(xh) = ∫(xh[1] * xh[2])dΩc                # a KernelFunctional on the same space: summed by Gridap
-        J = @test_logs (:warn, r"^(?!.*work_summary).*summed by Gridap"s) match_mode = :any KernelFunctional(fc, Xc)
-        @test J(xc) ≈ sum(fc(FEFunction(Xc, xc))) rtol = TOL
+        fc(xh) = ∫(xh[1] * xh[2])dΩc                # a KernelFunctional on the same space: compiled by regions, no warning
+        J = @test_logs KernelFunctional(fc, Xc)
+        @test isempty(J.fallback) && isapprox(J(xc), sum(fc(FEFunction(Xc, xc))); rtol=TOL)
+        if length(cc) < length(c2)                  # field 1 integrated on cells where its space is not defined: that
+            dΩb = Measure(Ωb, 4)                    # integral is summed by Gridap, which takes the field as zero there
+            fz(xh) = ∫(xh[1] * xh[1] + xh[2])dΩb + ∫(xh[2] * xh[2])dΩc
+            Jz = @test_logs (:warn, r"^(?!.*work_summary).*takes the field as zero"s) match_mode = :any KernelFunctional(fz, Xc)
+            @test length(Jz.fallback) == 1 && isapprox(Jz(xc), sum(fz(FEFunction(Xc, xc))); rtol=TOL)
+        end
     end
+    # fields on different subdomains that the kernels cannot number by regions (Raviart–Thomas with scaled dofs on
+    # triangles): the whole functional is summed by Gridap
+    tri = simplexify(CartesianDiscreteModel((0, 1, 0, 1), (6, 4)))
+    Ωa = Triangulation(tri, collect(1:20)); Ωb = Triangulation(tri, collect(15:48)); dΩa, dΩb = Measure(Ωa, 2), Measure(Ωb, 2)
+    Xr = MultiFieldFESpace([TrialFESpace(TestFESpace(Ωa, ReferenceFE(raviart_thomas, Float64, 0); conformity=:HDiv, scale_dof=true)),
+                            TrialFESpace(TestFESpace(Ωb, ReferenceFE(lagrangian, Float64, 1)))])
+    fr((u, p),) = ∫(u ⋅ u)dΩa + ∫(p * p)dΩb
+    Jr = @test_logs (:warn, r"whole functional.*scaled dofs") KernelFunctional(fr, Xr)
+    xr = randx(Xr)
+    @test Jr.fallback == Any[:all] && isapprox(Jr(xr), sum(fr(FEFunction(Xr, xr))); rtol=TOL)
 end

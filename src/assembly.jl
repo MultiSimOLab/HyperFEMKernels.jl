@@ -56,7 +56,10 @@ struct RegionMap
 end
 RegionMap() = RegionMap(Int32[], Int32[])
 
-"A field used on cells where its space is not defined (`∫(p * q)dΩ` with `p` on a part of `Ω`): an error, never a fallback."
+"""
+A field used on cells where its space is not defined (`∫(p * q)dΩ` with `p` on a part of `Ω`): an error in an
+operator, never a fallback; in a functional that integral is summed by Gridap (`strict = false` in `compile_groups`).
+"""
 struct FieldNotDefined <: Exception
     msg::String
 end
@@ -147,7 +150,7 @@ mutable struct Group{NSV,NSU,PF,TT,AUX,SV,SU,D,NF,LF,JF,UU,RB,GW} <: AbstractGro
                                          # auxiliary data that the engine fills (`materialize_aux!`)
 end
 
-"Numbering (`Region`) of the cells of group `g` in operator `op`."
+"Numbering (`Region`) of the cells of group `g` in operator or functional `op`."
 @inline group_region(op, g::Group) = @inbounds op.regions[g.region]
 
 """
@@ -610,13 +613,15 @@ end
 
 """
 Compile the groups of the forms; forms whose compilation fails (unsupported triangulation,
-quadrature or operation) are added to `fallback` with the reason and are assembled by Gridap.
+quadrature or operation) are added to `fallback` with the reason and are assembled by Gridap. A field used on cells
+where its space is not defined is an error (`strict`, the operator); with `strict = false` (a functional) that form
+goes to Gridap too, which takes the field as zero there.
 """
 function compile_groups(forms::Vector{Form}, U, locs, D::Int, colors, previous=Any[];
                         linear_maps::Bool=true, fallback=Tuple{Any,String}[],
                         skel::Vector{SkeletonData}=SkeletonData[], previous_skel::Vector{SkeletonData}=SkeletonData[],
                         fields::Vector{FieldLayout}=FieldLayout[], nrows::Int=0, ndl::Int=0, facet_colors::Bool=true,
-                        regions::Vector{Region}=Region[], rmap::RegionMap=RegionMap())
+                        regions::Vector{Region}=Region[], rmap::RegionMap=RegionMap(), strict::Bool=true)
     groups = Any[]
     Us = field_spaces(U)
     several = by_regions(regions, length(Us))   # fields on different subdomains: groups per region (`regions.jl`)
@@ -686,8 +691,9 @@ function compile_groups(forms::Vector{Form}, U, locs, D::Int, colors, previous=A
                 end
             end
         catch err
-            (err isa InterruptException || err isa FieldNotDefined) && rethrow()
-            push!(fallback, (form.trian, sprint(showerror, err)))
+            (err isa InterruptException || (strict && err isa FieldNotDefined)) && rethrow()
+            hint = err isa FieldNotDefined ? ". Gridap takes the field as zero there; integrate on the cells of the field to compile it" : ""
+            push!(fallback, (form.trian, sprint(showerror, err) * hint))
             continue
         end
         append!(groups, fgroups)
@@ -822,6 +828,26 @@ function fallback_pattern(fb::Fallback, U, V, jac)
     allocate_matrix(fb.assem, collect_cell_matrix(U, V, dc))
 end
 
+"""
+Every term of a residual has a test function, and every term of a Jacobian a test and a trial function, also the
+terms of a sum inside an integral (`∫(u * v + u * u)dΩ`). Gridap adds a term without them to every entry of the
+element vector or matrix, or fails when it assembles; the kernels have no slot for it.
+"""
+function check_slots(rforms::Vector{Form}, jforms::Vector{Form})
+    for (forms, what, roles, sig) in ((rforms, "residual", (:test,), "res(u, v)"), (jforms, "Jacobian", (:test, :trial), "jac(u, du, v)"))
+        for fm in forms, t in fm.terms, role in roles
+            has_slot(t.expr, role) ||
+                throw(ArgumentError("HyperFEMKernels: a term of the $what on $(fallback_where(fm.trian)) (or an addend of a sum " *
+                                    "inside the integral) has no $role function: every term of `$sig` is linear in its " *
+                                    "$(join(roles, " and ")) function$(length(roles) > 1 ? "s" : "") (write a constant as `c * v`)"))
+        end
+    end
+end
+"Whether every term of the sums of `n` has a leaf of `role`."
+has_slot(n::Leaf, role::Symbol) = n.role === role
+has_slot(n::Op, role::Symbol) = (n.f === (+) || n.f === (-)) ? all(a -> has_slot(a, role), n.args) : any(a -> has_slot(a, role), n.args)
+has_slot(n::Node, role::Symbol) = false
+
 "Where a contribution assembled by Gridap is, in words (the whole form, or the kind and size of its triangulation)."
 fallback_where(trian, whole="the whole form") = trian === :all ? whole : "a $(nameof(typeof(trian))) of $(num_cells(trian)) cells"
 strip_prefix(why::AbstractString) = replace(why, r"^HyperFEMKernels: " => "")
@@ -862,6 +888,7 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     rforms, rfb = capture(res, probes(U, :unknown), probes(V, :test))
     jforms, jfb = capture(jac, probes(U, :unknown), probes(U, :trial), probes(V, :test))
     check_value_types(Us, Vs, rforms, jforms, jacobian, signed)   # complex.jl
+    check_slots(rforms, jforms)
     rsig, jsig = signature(rforms, rfb), signature(jforms, jfb)   # before compiling: the compile-time fallbacks follow from the structure
     locs = Tuple(fl.loc for fl in fields)
     colors = color_cells(regions, nrows)
@@ -876,27 +903,6 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     jacobian === :assembled && build_pattern!(op)
     op
 end
-
-"""
-Reason why the fields of a functional cannot be compiled together, or `nothing`: every space must be defined on the
-cells of the first one, in the same order (a functional of fields on different subdomains is summed by Gridap; the
-operator compiles them by regions, `unsupported_spaces`). The cells are compared as cells of the background model (the glue of each
-triangulation), so two triangulation objects over the same cells pass.
-"""
-function different_cells(spaces::Vector, nfields::Int)
-    ref = model_cells(spaces[1])
-    for (f, s) in enumerate(spaces)
-        c = model_cells(s)
-        length(c) == length(ref) && c == ref && continue
-        k = (f - 1) % nfields + 1
-        what = f > nfields ? "the test space of field $k" : "field $k"
-        cells = length(c) == length(ref) ? "the same number of cells, $(length(c)), but other ones" : "$(length(c)) and $(length(ref)) cells"
-        return "$what is defined on other cells than field 1 ($cells): a functional of " *
-               "fields on different subdomains is summed by Gridap"
-    end
-    nothing
-end
-different_cells(Us, Vs) = different_cells(vcat(collect(Us), collect(Vs)), length(Us))
 
 "Cells of the background model of the cells of the triangulation of space `s`, in the order of the space."
 function model_cells(s)
@@ -982,6 +988,7 @@ function update(op::KernelOperator, res, jac)
     end
     bump!(:update_full)
     check_value_types(field_spaces(op.U), field_spaces(op.V), rforms, jforms, op.jacobian, op.signed)
+    check_slots(rforms, jforms)
     nrows = sum(num_free_dofs, field_spaces(op.V))
     skel = SkeletonData[]
     rgroups = compile_groups(rforms, op.U, locs, D, op.colors, prev; linear_maps=lm, fallback=rfb, skel, previous_skel=op.skel,

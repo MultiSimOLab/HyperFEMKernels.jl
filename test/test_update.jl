@@ -40,9 +40,9 @@ shared(op2, op) = all(((g2, g),) -> g2.pf.core === g.pf.core && g2.auxcache === 
     load(x) = αr[] * x
     function forms(β, Λf)                                    # β by value (captured), Λf a load factor
         res((u, φ), (v, vφ)) = ∫(∇(v)' ⊙ (P_svk ∘ (Fk ∘ (∇(u)'))) + β * (∇∇(u) ⊙ ∇∇(v)) + ∇(vφ) ⋅ ∇(φ) + (load ∘ φ) * vφ * wh + Δ(φ) * tr(∇(v)))dΩ +
-                                 Λf * ∫((v ⋅ n) * (v ⋅ n) + vφ * (φ * φ))dΓ + ∫(jump(φ) * jump(vφ) * (1.0 + Λf))dΛ
+                                 Λf * ∫((v ⋅ n) * (u ⋅ n) + vφ * (φ * φ))dΓ + ∫(jump(φ) * jump(vφ) * (1.0 + Λf))dΛ
         jac((u, φ), (du, dφ), (v, vφ)) = ∫(∇(v)' ⊙ (dP_svk ∘ (Fk ∘ (∇(u)'), ∇(du)')) + β * (∇∇(du) ⊙ ∇∇(v)) + ∇(vφ) ⋅ ∇(dφ) + (load ∘ dφ) * vφ * wh + Δ(dφ) * tr(∇(v)))dΩ +
-                                           Λf * ∫(2.0 * (v ⋅ n) * (v ⋅ n) + 2.0 * (vφ * (φ * dφ)))dΓ + ∫(jump(dφ) * jump(vφ) * (1.0 + Λf))dΛ
+                                           Λf * ∫((v ⋅ n) * (du ⋅ n) + 2.0 * (vφ * (φ * dφ)))dΓ + ∫(jump(dφ) * jump(vφ) * (1.0 + Λf))dΛ
         res, jac
     end
     for jacobian in (:assembled, :matrixfree)

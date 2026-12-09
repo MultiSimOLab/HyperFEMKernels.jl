@@ -129,7 +129,8 @@ mutable struct SkeletonGroup{NSV,NSU,PF,TT,AUX,SV,SU,D,NF2,LF,JF,UU,GW,NP} <: Ab
     const wkey::UInt                     # identity of the quadrature weights of its terms (`rebind`)
     const work::GW                       # element buffers per task (`GroupWork`, `task_buffers`), reused across assemblies
     const sidemap::Any                   # (plus, minus) local index of each field of the operator in the regions of the
-                                         # facets (`side_terms`, applied again by `rebind`), or nothing (one region)
+                                         # facets and whether the spaces are complex (`side_terms`, applied again by
+                                         # `rebind`), or nothing (one region)
 end
 
 SkeletonGroup(terms::Vector{Term}, trian::Triangulation, Uspaces, locs, D::Int, ndl::Int, skel::SkeletonData, cls,
@@ -148,7 +149,8 @@ function SkeletonGroup(terms::Vector{Term}, trian::Triangulation, Up, Um, locp, 
     Tv = space_value_type(vcat(collect(Up), collect(Um)))
     pf = PointForm(terms; nf=NP)                 # the unknown of the minus side follows the NP fields of the plus side
     ls = vcat(pf.test.leaves, pf.trial.leaves, leaves(terms, :unknown))
-    isempty(ls) && error("HyperFEMKernels: integral without unknown, test or trial functions")
+    # (between regions the fields of a functional may all be absent on a pair of sides: the integrand at zero)
+    isempty(ls) && sidemap === nothing && error("HyperFEMKernels: integral without unknown, test or trial functions")
     any(l -> l.side === :cell, ls) && error("HyperFEMKernels: a function is used on the skeleton without a side (use plus/minus, jump or mean)")
     w = uniform_value(terms[1].weights, "the quadrature weights")
     k = findfirst(g -> g isa SkeletonGroup && g.trian === trian && g.skel.pair == skel.pair && g.key == cls.key &&

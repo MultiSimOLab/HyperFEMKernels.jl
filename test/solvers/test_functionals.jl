@@ -156,6 +156,14 @@ end
     bad(u, v) = ∫(u * v)dΩp
     @test_throws MethodError KernelFunctional(bad, p.U; reduce=:min)
     @test_throws MethodError KernelFunctional(bad, p.U)
+    Ω0 = Triangulation(p.model, Int[]); dΩ0 = Measure(Ω0, 2)       # a space without cells: the functional is zero
+    U0 = TrialFESpace(TestFESpace(Ω0, ReferenceFE(lagrangian, Float64, 1)))
+    @test (@test_logs (:warn,) match_mode = :any KernelFunctional(u -> ∫(u * u)dΩ0, U0))(zeros(0)) == 0.0
+    # an integrand that cannot be evaluated at zero: summed by Gridap (a real functional)
+    Uq = TrialFESpace(TestFESpace(p.model, ReferenceFE(lagrangian, Float64, 1)))
+    fq(u) = ∫(sqrt ∘ (u - 1.0))dΩp; xq = 2 .+ rand(num_free_dofs(Uq))
+    Jq = @test_logs (:warn, r"whole functional") KernelFunctional(fq, Uq)
+    @test Jq(xq) ≈ sum(fq(FEFunction(Uq, xq)))
     x = randx(p.U)
     fun = KernelFunctional(u -> ∫(0.5 * (∇(u) ⋅ ∇(u)))dΩp, p.U)
     fun(x)
