@@ -79,8 +79,8 @@ The [README](../../README.md) has the short overview.
   spaces accept complex data reduced to real values inside the integrand (`abs2 ∘ c`, `real ∘ wh`); a complex
   integrand on real spaces is a clear error when its type can be inferred (a user function whose result type
   depends on the values fails at assembly instead, as on real spaces before). Not yet for complex spaces: the
-  matrix-free Jacobian, `KernelFunctional` and H(div) fields wherever they are compiled (clear
-  errors). Skeleton and interface integrals of complex spaces are compiled point by point.
+  matrix-free Jacobian and H(div) fields wherever they are compiled (clear errors). `KernelFunctional` returns the
+  type of its integrand (see "Scalar functionals"). Skeleton and interface integrals of complex spaces are compiled point by point.
 - **Cheap updates.** Numbers in the weak form (load factors, time steps, material parameters) are
   run-time parameters: `update(op, res, jac)` with forms of the same structure (same measures,
   operations and constants up to their values, same FE functions, functions of the coordinates of
@@ -350,6 +350,10 @@ E   = KernelFunctional(u -> ∫(Ψ ∘ (F ∘ ∇(u)'))dΩ, U)                 #
 `reduce = :sum` integrates; `:min`/`:max` return the extremum of the integrand over the quadrature
 points (no weights). `duh` is an FE function whose nodal values are read at every evaluation, so a
 line search updates the increment in place without recompiling.
+
+On complex-valued spaces `fun(x)` has the type of the integrand, as `sum(∫(…))` in Gridap: `Float64` for
+`∫(abs2 ∘ p)dΩ`, `ComplexF64` for `∫(p * (conj ∘ q))dΩ` (a power `½ Re ∫ p v̄`: `0.5 * real(fun(x))`, or
+`∫(real ∘ (…))` inside). `u ⋅ v` does not conjugate: `|u|²` is `u ⋅ (conj ∘ u)`. `:min`/`:max` need a real integrand.
 
 ### Internal variables
 

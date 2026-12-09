@@ -187,13 +187,74 @@ end
     @test_throws ArgumentError residual!(zeros(length(x)), op, x)                 # a real residual vector
     @test_throws ArgumentError residual!(Algebra.allocate_residual(op, x), op, real(x))   # a real unknown
     @test_throws ArgumentError allocations(op, real(x))
-    @test_throws ArgumentError KernelFunctional(u -> ∫(abs2 ∘ u)h.dΩ, h.U)
     mt = simplexify(CartesianDiscreteModel((0, 1, 0, 1), (2, 2))); dq = Measure(Triangulation(mt), 2)
     Vq = TestFESpace(mt, ReferenceFE(raviart_thomas, Float64, 0); conformity=:Hdiv, vector_type=Vector{ComplexF64})
     @test_throws ErrorException KernelOperator((u, v) -> ∫(v ⋅ u)dq, (u, du, v) -> ∫(v ⋅ du)dq, TrialFESpace(Vq), Vq)
+    @test_throws ArgumentError KernelFunctional(u -> ∫(u ⋅ (conj ∘ u))dq, TrialFESpace(Vq))
     # a complex integrand with real spaces
     Vr = TestFESpace(h.model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags="dirichlet"); Ur = TrialFESpace(Vr, 0.0)
     @test_throws ErrorException KernelOperator(res, jac, Ur, Vr)
+    @test_throws ArgumentError KernelFunctional(u -> ∫((1.0 + 2.0im) * u)h.dΩ, Ur)
+end
+
+@testset "complex KernelFunctional equals Gridap: the type of the integrand" begin
+    h = helmholtz_complex()
+    x = randn(ComplexF64, num_free_dofs(h.U)); uh = FEFunction(h.U, x)
+    wh = FEFunction(h.U, randn(ComplexF64, num_free_dofs(h.U)))
+    nΓ = get_normal_vector(h.Γ)
+    Λ = SkeletonTriangulation(h.model); dΛ = Measure(Λ, 6); nΛ = get_normal_vector(Λ)
+    cases = [(u -> ∫(abs2 ∘ u)h.dΩ, Float64),
+             (u -> ∫(u * (conj ∘ wh))h.dΩ, ComplexF64),
+             (u -> ∫(u * (conj ∘ (∇(u) ⋅ nΓ)))h.dΓ, ComplexF64),          # the unknown inside conj: a complex integrand
+             (u -> ∫(u.⁺ * (conj ∘ (∇(u).⁺ ⋅ nΛ.⁺)))dΛ, ComplexF64),      # skeleton
+             (u -> ∫(real ∘ (u * (conj ∘ wh)))h.dΩ + ∫(imag ∘ (∇(u) ⋅ (conj ∘ ∇(wh))))h.dΓ, Float64)]
+    w0 = HK.WORK_PER_TASK[]
+    try
+        for (nt, wpt) in ((1, w0), (4, 1)), (f, T) in cases                  # 4 threads: a task per chunk of cells
+            HK.WORK_PER_TASK[] = wpt
+            fun = KernelFunctional(f, h.U; nthreads=nt)
+            @test isempty(fun.fallback)
+            v = fun(x)
+            @test v isa T && isapprox(v, sum(f(uh)); rtol=1e-12)
+        end
+    finally
+        HK.WORK_PER_TASK[] = w0
+    end
+    fr, fc = KernelFunctional(cases[1][1], h.U), KernelFunctional(cases[2][1], h.U)
+    @inferred fr(x); @inferred fc(x)
+    h8 = helmholtz_complex(; n=8); x8 = randn(ComplexF64, num_free_dofs(h8.U)); wh8 = FEFunction(h8.U, randn(ComplexF64, num_free_dofs(h8.U)))
+    fc1 = KernelFunctional(cases[2][1], h.U; nthreads=1); fc8 = KernelFunctional(u -> ∫(u * (conj ∘ wh8))h8.dΩ, h8.U; nthreads=1)
+    fc1(x); fc8(x8)
+    @test (@allocated fc1(x)) == (@allocated fc8(x8))          # a fixed amount per call (buffers per task), nothing per cell
+    # extrema: real integrands only
+    @test KernelFunctional(u -> ∫(abs ∘ u)h.dΩ, h.U; reduce=:max)(x) isa Float64
+    @test_throws ArgumentError KernelFunctional(cases[2][1], h.U; reduce=:min)
+    # update: another complex coefficient (fast path), and from a real to a complex integrand (full path)
+    g(c) = u -> ∫(c * (u * (conj ∘ wh)))h.dΩ
+    f1 = KernelFunctional(g(1.0 + 1.0im), h.U)
+    HK.reset_counters!()
+    f2 = update(f1, g(2.0 - 0.5im))
+    @test HK.counters().codegen == 0 && isapprox(f2(x), sum(g(2.0 - 0.5im)(uh)); rtol=1e-12)
+    f3 = update(fr, cases[2][1])
+    @test f3(x) isa ComplexF64 && isapprox(f3(x), sum(cases[2][1](uh)); rtol=1e-12)
+    # the value type of x is that of the space; a multi-field functional with a complex vector field
+    @test_throws ArgumentError fc(real(x))
+    @test_throws ArgumentError KernelFunctional(u -> ∫(abs2 ∘ u)h.dΩ, TrialFESpace(TestFESpace(h.model, ReferenceFE(lagrangian, Float64, 2))))(x)
+    Vu = TestFESpace(h.model, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2); vector_type=Vector{ComplexF64})
+    Xm = MultiFieldFESpace([h.U, TrialFESpace(Vu)])
+    xm = randn(ComplexF64, num_free_dofs(Xm))
+    fm((p, u)) = ∫(p * (conj ∘ (∇ ⋅ u)) + u ⋅ (conj ∘ ∇(p)))h.dΩ
+    @test isapprox(KernelFunctional(fm, Xm)(xm), sum(fm(FEFunction(Xm, xm))); rtol=1e-12)
+    # a complex contribution the kernels cannot read: summed by Gridap, with its type
+    fg(u) = ∫(abs2 ∘ u)h.dΩ + ∫((∇(u * u) ⋅ nΓ) * (conj ∘ wh))h.dΓ
+    fun = @test_logs (:warn, r"assembled by Gridap") match_mode = :any KernelFunctional(fg, h.U)
+    @test !isempty(fun.fallback) && fun(x) isa ComplexF64 && isapprox(fun(x), sum(fg(uh)); rtol=1e-12)
+    # the part Gridap sums changes type in an update of the same structure; on real spaces it is an error
+    mk(c) = u -> ∫(abs2 ∘ u)h.dΩ + ∫(c * (abs2 ∘ (∇(u * u) ⋅ nΓ)))h.dΓ
+    f4 = update(@test_logs((:warn,), match_mode = :any, KernelFunctional(mk(1.0), h.U)), mk(1.0im))
+    @test f4(x) isa ComplexF64 && isapprox(f4(x), sum(mk(1.0im)(uh)); rtol=1e-12)
+    Vr = TestFESpace(h.model, ReferenceFE(lagrangian, Float64, 2)); Ur = TrialFESpace(Vr)
+    @test_throws ArgumentError KernelFunctional(u -> ∫(abs2 ∘ u)h.dΩ + ∫(1.0im * (∇(u * u) ⋅ nΓ))h.dΓ, Ur)
 end
 
 nofallback_c(op) = isempty(op.fallback.rtrians) && isempty(op.fallback.jtrians)

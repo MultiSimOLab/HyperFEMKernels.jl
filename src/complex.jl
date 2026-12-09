@@ -522,14 +522,7 @@ end
 skeleton_work(tables, n2::Int, ::Type{ComplexF64}) = GroupWork(SplitWork(tables, n2, :res), SplitWork(tables, n2, :jac))
 
 "Real and imaginary parts of the local values `buf.xl`."
-@inline function split_parts!(buf::SplitWork)
-    xl, xr, xi = buf.xl, buf.xr, buf.xi
-    @inbounds @simd for i in eachindex(xl)
-        xr[i] = real(xl[i])
-        xi[i] = imag(xl[i])
-    end
-    buf
-end
+@inline split_parts!(buf::SplitWork) = (split_values!(buf.xr, buf.xi, buf.xl); buf)
 
 "Facet residual of facet `lf` of a class by parts, with the real kernels."
 function element_residual_split!(rer, rei, g::SkeletonGroup{NSV,NSU}, xr, xi, auxd, lf::Integer) where {NSV,NSU}
@@ -616,4 +609,73 @@ function _element_allocations(kind::Symbol, op::KernelOperator, g::SplitSkeleton
     end
     element_jacobian_split!(buf.Kr, buf.Ki, g, buf.xr, buf.xi, auxd, 1, buf.dNb)
     @allocated element_jacobian_split!(buf.Kr, buf.Ki, g, buf.xr, buf.xi, auxd, 1, buf.dNb)
+end
+
+# ---------------------------------------------------------------------------------------------
+# Functionals on complex spaces (`KernelFunctional`): no slots, the integrand evaluated with complex field values
+
+"Value type of a node of a functional on complex spaces: the unknown is complex (`Leaf.T` is that of the real shape functions)."
+functional_node_type(n::Leaf) = complex_leaf_type(n.T)
+functional_node_type(n::Op) = Base.promote_op(n.f, map(functional_node_type, n.args)...)
+functional_node_type(n::Node) = node_type(n)
+complex_leaf_type(::Type{T}) where {T<:Real} = Complex{T}
+complex_leaf_type(::Type{V}) where {V<:MultiValue} = Gridap.TensorValues.change_eltype(V, ComplexF64)
+complex_leaf_type(::Type{T}) where {T} = T
+
+"Cells of a group of a functional on complex spaces: values by parts with the real tables, the integrand in complex."
+function functional_cells(R::Val, fun::KernelFunctional{F,US,T}, g::Group, x::AbstractVector{<:Complex}, dvals, auxd,
+                          cells) where {F,US,T}
+    ndl = fun.ndl
+    xl, xr, xi = zeros(ComplexF64, ndl), zeros(ndl), zeros(ndl)
+    tables, locs, pf = g.tables, g.locs, g.pf
+    hu = hess_use(g)
+    acc = _init(R, T)
+    for cell in cells
+        gather_cell!(xl, fun.fields, x, dvals, g.cellmap[cell])
+        split_values!(xr, xi, xl)
+        cg = cell_geometry(g.geo, cell)
+        for q in 1:g.geo.np
+            dV, iJt, Jt = point_geometry(g.geo, cg, q, cell)
+            Φ = point_curvature(g.geo, cg, q, cell, hu)
+            FV = cplx_values(field_values(tables, locs, g.use, xr, q, iJt, Jt, Φ), field_values(tables, locs, g.use, xi, q, iJt, Jt, Φ))
+            Aq = map(a -> @inbounds(a[q, cell]), auxd)
+            v = convert(T, pf.core(pf.ops, pf.coefs, FV, Aq, EMPTY_SLOTS, EMPTY_SLOTS))   # a real term of a complex functional
+            acc = _combine(R, acc, R isa Val{:sum} ? v * dV : v)
+        end
+    end
+    acc
+end
+
+"Facets of a skeleton class of a functional on complex spaces."
+function functional_cells(R::Val, fun::KernelFunctional{F,US,T}, g::SkeletonGroup, x::AbstractVector{<:Complex}, dvals, auxd,
+                          lfacets) where {F,US,T}
+    ndl = fun.ndl
+    xl, xr, xi = zeros(ComplexF64, 2ndl), zeros(2ndl), zeros(2ndl)
+    tables, locs, pf = g.tables, g.locs, g.pf
+    skel, facets = g.skel, g.facets
+    hu = hess_use(g)
+    acc = _init(R, T)
+    for lf in lfacets
+        f = facets[lf]
+        gather_cell!(xl, fun.fields, x, dvals, skel.cells[1, f])
+        gather_cell!(xl, fun.fields, x, dvals, skel.cells[2, f], ndl)
+        split_values!(xr, xi, xl)
+        cgs = cell_geometries(g, lf)
+        for q in 1:g.geo.np
+            dS, iJs, Φs = side_geometry(g, cgs, q, lf, hu)
+            FV = cplx_values(field_values_sides(tables, locs, g.use, xr, q, iJs, Φs), field_values_sides(tables, locs, g.use, xi, q, iJs, Φs))
+            Aq = map(a -> @inbounds(a[q, lf]), auxd)
+            v = convert(T, pf.core(pf.ops, pf.coefs, FV, Aq, EMPTY_SLOTS, EMPTY_SLOTS))   # a real term of a complex functional
+            acc = _combine(R, acc, R isa Val{:sum} ? v * dS : v)
+        end
+    end
+    acc
+end
+
+@inline function split_values!(xr, xi, xl)
+    @inbounds @simd for i in eachindex(xl)
+        xr[i] = real(xl[i])
+        xi[i] = imag(xl[i])
+    end
+    nothing
 end
