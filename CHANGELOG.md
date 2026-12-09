@@ -11,6 +11,10 @@
   real spaces and H(div) fields with complex values are clear errors. The type of the integrand is a type parameter
   (`KernelFunctional{F,US,T}`), so `fun(x)` is inferred; real functionals are unchanged (bit-identical). Performance
   gate: cases `helmholtz_c/functional` and `em_box_q2/energy` (the first case of a functional in the gate).
+- **Fix: `KernelFunctional` with fewer chunks of cells than tasks.** A group whose cells were split into fewer chunks
+  than the tasks reserved for it (5 cells in 4 tasks are 3 chunks) read an uninitialised partial result: `reduce = :min`
+  could return 0 instead of the minimum, and `:sum` could add garbage. It happened with small groups and many threads
+  (the injectivity step and the energy of a line search on small meshes). The partial results are now initialised.
 
 - **API and diagnostics.**
   - `residual!`, `jacobian!`, `allocate_residual` and `allocate_jacobian` are exported (Gridap's algebraic interface,

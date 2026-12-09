@@ -191,7 +191,7 @@ function _evaluate(R::Val, fun::KernelFunctional{F,US,T}, x::AbstractVector) whe
             if nchunks == 1
                 acc = _combine(R, acc, functional_cells(R, fun, g, x, dvals, auxd, cells))
             else
-                parts = Vector{typeof(acc)}(undef, nchunks)
+                parts = fill(_init(R, T), nchunks)     # the partition may give fewer chunks than `nchunks`
                 @sync for (i, ch) in enumerate(Iterators.partition(cells, cld(length(cells), nchunks)))
                     Threads.@spawn parts[i] = functional_cells(R, fun, g, x, dvals, auxd, ch)
                 end

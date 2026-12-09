@@ -169,3 +169,17 @@ end
     a2 = @allocated HK.functional_cells(Val(:sum), fun, g, x, dvals, auxd, all_cells)
     @test a1 == a2
 end
+
+@testset "fewer chunks than tasks: every partial result is initialised" begin
+    # 5 cells in 4 tasks are 3 chunks of 2 cells: the entry of the missing chunk was read uninitialised
+    m = CartesianDiscreteModel((0, 1, 0, 1), (5, 1)); dΩ = Measure(Triangulation(m), 2)
+    U = TrialFESpace(TestFESpace(m, ReferenceFE(lagrangian, Float64, 1)))
+    f(u) = ∫(1.0 + u * u)dΩ; x = ones(num_free_dofs(U))
+    w0 = HK.WORK_PER_TASK[]; HK.WORK_PER_TASK[] = 1
+    try
+        fmin = KernelFunctional(f, U; reduce=:min, nthreads=4); fsum = KernelFunctional(f, U; nthreads=4)
+        @test all(_ -> fmin(x) ≈ 2.0, 1:50) && all(_ -> fsum(x) ≈ 2.0, 1:50)
+    finally
+        HK.WORK_PER_TASK[] = w0
+    end
+end
