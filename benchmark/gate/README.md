@@ -57,8 +57,9 @@ Jacobian and internal-variable update; five micro forms on 40³ hexahedra; spars
 40³, u–p Q1–Q1 30³); aorta P1–P1 on `TransientModel` (Jacobian, residual, LU of the step); aorta P2–P1
 (`examples/aorta_cfd`: assembly of the step, `update`); hMRE + vacuum 2D (`examples/hmre_vacuum_2d`); complex-valued
 Helmholtz 3D Q2 with a wavenumber that depends on x on an unstructured copy of 12³ (residual, Jacobian, a complex
-`KernelFunctional`; group `complex`, needs a base with complex-valued spaces; a base without complex functionals sums
-that functional with Gridap); three fields on four subdomains of a mapped 2D P2 mesh, real and
+`KernelFunctional`, which a base without complex functionals sums with Gridap) and harmonic elastodynamics 3D Q2 on
+8³ with a complex modulus that depends on x (residual, Jacobian); group `complex`, needs a base with complex-valued
+spaces; three fields on four subdomains of a mapped 2D P2 mesh, real and
 complex (residual, Jacobian); an integral across two of them with an FE function as data plus a boundary integral
 with the normal; the fluid–structure interfaces between regions, real and complex, and a complex `KernelFunctional` of the three fields
 with those interfaces; and a frequency sweep with those

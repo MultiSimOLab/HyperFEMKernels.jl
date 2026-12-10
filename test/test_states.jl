@@ -252,3 +252,19 @@ end
     @test same(a1, a4)
     @test KernelUpdater(upd)(1.0, 2.0, VectorValue(1.0, 1.0)) == upd(1.0, 2.0, VectorValue(1.0, 1.0))
 end
+
+@testset "complex FE functions: complex and real states, both storages" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1), (4, 3)); Ω = Triangulation(model); dΩ = Measure(Ω, 2)
+    V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1); vector_type=Vector{ComplexF64})
+    uh = FEFunction(V, randn(ComplexF64, num_free_dofs(V)))
+    upd(a, u, g) = (true, a + u * u + (g ⋅ g))                   # a complex state from the field and its gradient
+    updr(a, u) = (true, a + abs2(u))                             # a real state from the complex field
+    for st in (CellState(0.5 + 0.1im, dΩ), KernelState(0.5 + 0.1im, dΩ))
+        su, ok = check_update(upd, (st,), uh, ∇(uh))
+        @test ok && no_aux(su) && HK.allocations(su) == 0
+    end
+    for st in (CellState(0.5, dΩ), KernelState(0.5, dΩ))
+        su, ok = check_update(updr, (st,), uh)
+        @test ok && no_aux(su) && HK.allocations(su) == 0
+    end
+end
