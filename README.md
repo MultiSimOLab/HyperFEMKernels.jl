@@ -118,7 +118,7 @@ run with both backends as part of the test suite.
 - Shared-memory parallelism (threads); distributed (GridapDistributed) and GPU runs are design targets.
 - Nédélec (`H(curl)`) spaces are not supported yet; some integrals (e.g. Raviart–Thomas on skeletons)
   go to the Gridap fallback.
-- Complex-valued spaces: not yet with the matrix-free Jacobian, `KernelFunctional` or H(div) fields. Fields on
+- Complex-valued spaces: not yet with the matrix-free Jacobian or H(div) fields. Fields on
   different subdomains: not yet with the matrix-free Jacobian, `BlockJacobi`, p-multigrid or H(div) fields.
 - Gridap is restricted to the 0.20 series, because the engine reads Gridap's internal expression tree.
 

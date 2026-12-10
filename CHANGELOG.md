@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **`KernelFunctional` on complex-valued spaces.** The integrand is evaluated with complex field values (real and
+  imaginary parts through the real tables) and `fun(x)` returns its type, fixed when the functional is built: `Float64`
+  for a real integrand (`abs2 ∘ u`, `real ∘ (…)`, `imag ∘ (…)`), `ComplexF64` for a complex one (`u * (conj ∘ w)`), as
+  `sum(∫(…))` in Gridap. `conj` of the unknown and of data works as any other operation. Volume, boundary and skeleton
+  integrals; `update` on the fast path with other coefficients; contributions the kernels cannot read are summed by
+  Gridap with their type. `reduce = :min`/`:max` need a real integrand (clear error otherwise); a complex integrand on
+  real spaces and H(div) fields with complex values are clear errors. The type of the integrand is a type parameter
+  (`KernelFunctional{F,US,T}`), so `fun(x)` is inferred; real functionals are unchanged (bit-identical). Performance
+  gate: cases `helmholtz_c/functional` and `em_box_q2/energy` (the first case of a functional in the gate).
+- **Fix: `KernelFunctional` with fewer chunks of cells than tasks.** A group whose cells were split into fewer chunks
+  than the tasks reserved for it (5 cells in 4 tasks are 3 chunks) read an uninitialised partial result: `reduce = :min`
+  could return 0 instead of the minimum, and `:sum` could add garbage. It happened with small groups and many threads
+  (the injectivity step and the energy of a line search on small meshes). The partial results are now initialised.
+
 - **API and diagnostics.**
   - `residual!`, `jacobian!`, `allocate_residual` and `allocate_jacobian` are exported (Gridap's algebraic interface,
     which `using Gridap` does not export): a linear problem no longer needs `Gridap.Algebra.` before each call (guide,

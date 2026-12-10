@@ -52,12 +52,13 @@ For each case and thread count, two numbers of the compiled backend and one of m
   case, which measures the bias of the pairs of processes (the same code runs in both).
 
 Cases (`cases.jl`; groups in `groups.jl`): HyperFEM's nine simulation tests; EM monolithic Q2 box (residual,
-Jacobian, build, `update`, matrix-free prepare and apply, SpMV) and P1 plate; visco-hyperelastic residual,
+Jacobian, build, `update`, matrix-free prepare and apply, SpMV, an energy `KernelFunctional`) and P1 plate; visco-hyperelastic residual,
 Jacobian and internal-variable update; five micro forms on 40³ hexahedra; sparsity pattern build (elasticity Q1
 40³, u–p Q1–Q1 30³); aorta P1–P1 on `TransientModel` (Jacobian, residual, LU of the step); aorta P2–P1
 (`examples/aorta_cfd`: assembly of the step, `update`); hMRE + vacuum 2D (`examples/hmre_vacuum_2d`); complex-valued
-Helmholtz 3D Q2 with a wavenumber that depends on x on an unstructured copy of 12³ (residual, Jacobian; group
-`complex`, needs a base with complex-valued spaces); three fields on four subdomains of a mapped 2D P2 mesh, real and
+Helmholtz 3D Q2 with a wavenumber that depends on x on an unstructured copy of 12³ (residual, Jacobian, a complex
+`KernelFunctional`; group `complex`, needs a base with complex-valued spaces; a base without complex functionals sums
+that functional with Gridap); three fields on four subdomains of a mapped 2D P2 mesh, real and
 complex (residual, Jacobian); an integral across two of them with an FE function as data plus a boundary integral
 with the normal; the fluid–structure interfaces between regions, real and complex; and a frequency sweep with those
 interfaces (`update` with another wavenumber and the Jacobian, against a new Gridap operator) (group `subdomains`; a

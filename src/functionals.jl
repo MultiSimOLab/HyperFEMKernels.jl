@@ -13,22 +13,23 @@
 Scalar functional of the unknown `u ∈ U` evaluated by the kernels. `f(u)` returns a
 `DomainContribution` as a residual does, but without test function: `u -> ∫(Ψ ∘ (F ∘ ∇(u)'))dΩ`
 (an energy), `u -> ∫(g ∘ (∇(u)', ∇(duh)'))dΩ` with `duh` an FE function on `U` (a pointwise
-quantity of the state and an increment). The functional is called on the free values:
-`fun(x) -> Float64`.
+quantity of the state and an increment). The functional is called on the free values: `fun(x)` returns the type
+of the integrand, fixed when the functional is built: `Float64`, or `ComplexF64` for a complex integrand on
+complex-valued spaces (`p -> ∫(p * (conj ∘ q))dΩ`; `abs2`, `real`, `imag` give real integrands). `x` has the value
+type of the space.
 
 - `reduce = :sum`: the integral, `Σ_cells Σ_q f(x_q) dV_q` (the energy of a Newton line search).
 - `reduce = :min` / `:max`: the extremum of the integrand over the quadrature points of the
-  measure, without weights (the injectivity step `min_q α(∇u_q, ∇du_q)` of `InjectivityLS`).
+  measure, without weights (the injectivity step `min_q α(∇u_q, ∇du_q)` of `InjectivityLS`); real integrands only.
 
 Cell, boundary and skeleton integrals (e.g. the energy `½ ∫ c ⟦∇u⟧:⟦∇u⟧ dΛ` of a jump penalty) are
 evaluated by the kernels.
 
 Contributions the kernels cannot read are summed by Gridap (`:sum` only; `:min`/`:max` need every
-contribution in the kernels); so is a functional of fields on different subdomains. Complex-valued spaces are not
-supported yet (clear error). [`update`](@ref) gives a functional with another `f` on the same space reusing the
-tables.
+contribution in the kernels); so is a functional of fields on different subdomains. A complex integrand on real
+spaces is an error. [`update`](@ref) gives a functional with another `f` on the same space reusing the tables.
 """
-struct KernelFunctional{F,US}
+struct KernelFunctional{F,US,T}       # T: type of the integrand and of `fun(x)` (`Float64` or `ComplexF64`)
     f::F
     U::US
     fields::Vector{FieldLayout}
@@ -47,8 +48,7 @@ function KernelFunctional(f, U::FESpace; reduce::Symbol=:sum, nthreads::Int=Thre
     reduce in (:sum, :min, :max) || throw(ArgumentError("HyperFEMKernels: KernelFunctional: reduce must be :sum, :min or :max (got :$reduce)"))
     check_nthreads(nthreads)
     Us = field_spaces(U)
-    space_value_type(Us) === Float64 ||
-        throw(ArgumentError("HyperFEMKernels: KernelFunctional does not support complex-valued spaces yet"))
+    Tv = space_value_type(Us)
     if U isa MultiFieldFESpace
         MultiFieldStyle(U) isa ConsecutiveMultiFieldStyle ||
             error("HyperFEMKernels: only ConsecutiveMultiFieldStyle multi-field spaces are supported")
@@ -59,9 +59,10 @@ function KernelFunctional(f, U::FESpace; reduce::Symbol=:sum, nthreads::Int=Thre
     why = different_cells(collect(Us), length(Us))
     if why !== nothing                              # summed entirely by Gridap (see `gridap_operator`)
         fb = Tuple{Any,String}[(:all, why)]
-        _check_functional(Any[], fb, reduce)
-        return KernelFunctional(f, U, FieldLayout[], 0, Any[], reduce, nthreads, false, Any[:all], SkeletonData[], false,
-                                signature(Form[], fb))
+        T = functional_type(Form[], f, U, fb, Tv)
+        _check_functional(Any[], fb, reduce, T)
+        return KernelFunctional{typeof(f),typeof(U),T}(f, U, FieldLayout[], 0, Any[], reduce, nthreads, false, Any[:all],
+                                                       SkeletonData[], false, signature(Form[], fb))
     end
     fields = FieldLayout[]
     uoff, loc = 0, 0
@@ -72,17 +73,24 @@ function KernelFunctional(f, U::FESpace; reduce::Symbol=:sum, nthreads::Int=Thre
         uoff += num_free_dofs(su)
         loc += nd
     end
+    Tv === ComplexF64 && any(has_signs, fields) &&
+        throw(ArgumentError("HyperFEMKernels: KernelFunctional does not support H(div) fields with complex values yet"))
     forms, fb = capture(f, probes(U, :unknown))
     sig = signature(forms, fb)
+    T = functional_type(forms, f, U, fb, Tv)
     colors = [Int32.(1:ncells)]                     # a reduction has no races: one colour (cells and facets)
     skel = SkeletonData[]
     groups = compile_groups(forms, U, Tuple(fl.loc for fl in fields), D, colors; linear_maps=false, fallback=fb, skel, fields, ndl=loc,
                             facet_colors=false)
-    _check_functional(groups, fb, reduce)
-    KernelFunctional(f, U, fields, loc, groups, reduce, nthreads, false, Any[t for (t, _) in fb], skel, any(has_signs, fields), sig)
+    _check_functional(groups, fb, reduce, T)
+    KernelFunctional{typeof(f),typeof(U),T}(f, U, fields, loc, groups, reduce, nthreads, false, Any[t for (t, _) in fb], skel,
+                                            any(has_signs, fields), sig)
 end
 
-function _check_functional(groups, fb, reduce)
+function _check_functional(groups, fb, reduce, T)
+    reduce === :sum || T === Float64 ||
+        throw(ArgumentError("HyperFEMKernels: KernelFunctional with reduce = :$reduce needs a real integrand (got $T): " *
+                            "take `real`, `imag` or `abs` of it"))
     for g in groups
         nslots(g) == (0, 0) || error("HyperFEMKernels: a KernelFunctional has no test or trial functions (got a form with them)")
     end
@@ -100,7 +108,7 @@ Functional with another `f` on the same space (e.g. a new load factor). With the
 form `fun` was built from (see `signature`) the groups are rebound (compiled code, tables, auxiliary
 buffers reused: `rebind`); otherwise they are compiled again reusing the tables and geometry.
 """
-function update(fun::KernelFunctional, f)
+function update(fun::KernelFunctional{F0,US,T0}, f) where {F0,US,T0}
     isempty(fun.fields) && return KernelFunctional(f, fun.U; reduce=fun.reduce, nthreads=fun.nthreads)   # summed by Gridap
     U = fun.U
     D = num_point_dims(get_triangulation(field_spaces(U)[1]))
@@ -114,30 +122,66 @@ function update(fun::KernelFunctional, f)
         check_rebind() && verify_rebind(groups, compile_groups(forms, U, locs, D, colors, fun.groups; linear_maps=false, fallback=copy(fb),
                                                                skel=SkeletonData[], previous_skel=fun.skel, fields=fun.fields, ndl=fun.ndl,
                                                                facet_colors=false), "functional")
-        return KernelFunctional(f, U, fun.fields, fun.ndl, groups, fun.reduce, fun.nthreads, fun.cache_aux, fun.fallback, fun.skel, fun.signed, sig)
+        # same structure: the compiled terms keep their type; the part Gridap sums may change it
+        T = isempty(fb) ? T0 : functional_type(forms, f, U, fb, space_value_type(field_spaces(U)))
+        isempty(fb) || _check_functional(Any[], Tuple{Any,String}[], fun.reduce, T)
+        return KernelFunctional{typeof(f),US,T}(f, U, fun.fields, fun.ndl, groups, fun.reduce, fun.nthreads, fun.cache_aux, fun.fallback,
+                                                fun.skel, fun.signed, sig)
     end
+    T = functional_type(forms, f, U, fb, space_value_type(field_spaces(U)))
     skel = SkeletonData[]
     groups = compile_groups(forms, U, locs, D, colors, fun.groups; linear_maps=false, fallback=fb, skel, previous_skel=fun.skel,
                             fields=fun.fields, ndl=fun.ndl, facet_colors=false)
-    _check_functional(groups, fb, fun.reduce)
-    KernelFunctional(f, U, fun.fields, fun.ndl, groups, fun.reduce, fun.nthreads, fun.cache_aux, Any[t for (t, _) in fb], skel, fun.signed, sig)
+    _check_functional(groups, fb, fun.reduce, T)
+    KernelFunctional{typeof(f),US,T}(f, U, fun.fields, fun.ndl, groups, fun.reduce, fun.nthreads, fun.cache_aux, Any[t for (t, _) in fb],
+                                     skel, fun.signed, sig)
 end
 
-_init(::Val{:sum}) = 0.0
-_init(::Val{:min}) = Inf
-_init(::Val{:max}) = -Inf
+"""
+Type of the integrand of a functional, `Float64` or `ComplexF64` (or a clear error): inferred from the terms the kernels
+read (the unknown complex on complex spaces, `functional_node_type`) and from the contributions Gridap sums (`fb`).
+"""
+function functional_type(forms::Vector{Form}, f, U, fb, Tv)
+    if Tv === Float64
+        (has_complex_output(forms) || (!isempty(fb) && fallback_value_type(f, U, fb) !== Float64)) &&
+            throw(ArgumentError("HyperFEMKernels: the integrand of the functional is complex: use FE spaces with complex values " *
+                                "(`TestFESpace(...; vector_type = Vector{ComplexF64})`)"))
+        return Float64
+    end
+    T = mapreduce(fm -> mapreduce(t -> functional_node_type(t.expr), promote_type, fm.terms; init=Float64), promote_type, forms;
+                  init=Float64)
+    isempty(fb) || (T = promote_type(T, fallback_value_type(f, U, fb)))
+    T === Float64 || T === ComplexF64 ||
+        error("HyperFEMKernels: the type of the integrand of the functional is not Float64 or ComplexF64 (inferred: $T)")
+    T
+end
+
+"Type of the contributions of `f` that Gridap sums (`fb`: triangulations, or `:all`), read from Gridap's cell arrays at zero."
+function fallback_value_type(f, U, fb)
+    dc = f(FEFunction(U, zero_free_values(U)))
+    any(p -> first(p) === :all, fb) || (dc = restrict(dc, Any[t for (t, _) in fb]))
+    T = mapreduce(eltype, promote_type, values(dc.dict); init=Union{})
+    isconcretetype(T) ? T : typeof(sum(dc))
+end
+
+_init(::Val{:sum}, ::Type{T}) where {T} = zero(T)
+_init(::Val{:min}, ::Type) = Inf
+_init(::Val{:max}, ::Type) = -Inf
 @inline _combine(::Val{:sum}, a, b) = a + b
 @inline _combine(::Val{:min}, a, b) = min(a, b)
 @inline _combine(::Val{:max}, a, b) = max(a, b)
 
-"Evaluate the functional at the free values `x`."
+"Evaluate the functional at the free values `x` (of the value type of the space)."
 function (fun::KernelFunctional)(x::AbstractVector)
+    (eltype(x) <: Complex) == (eltype(get_vector_type(fun.U)) <: Complex) ||
+        throw(ArgumentError("HyperFEMKernels: the free values of a KernelFunctional have the value type of its space " *
+                            "($(eltype(get_vector_type(fun.U))); got $(eltype(x)))"))
     fun.reduce === :sum ? _evaluate(Val(:sum), fun, x) : fun.reduce === :min ? _evaluate(Val(:min), fun, x) : _evaluate(Val(:max), fun, x)
 end
 
-function _evaluate(R::Val, fun::KernelFunctional, x::AbstractVector)
+function _evaluate(R::Val, fun::KernelFunctional{F,US,T}, x::AbstractVector) where {F,US,T}
     dvals = [get_dirichlet_dof_values(s) for s in field_spaces(fun.U)]
-    acc = _init(R)
+    acc = _init(R, T)
     for g in fun.groups
         auxd = aux_data(fun, g)
         for cells in g.colors                 # a reduction has no races: the colours are only a partition
@@ -147,7 +191,7 @@ function _evaluate(R::Val, fun::KernelFunctional, x::AbstractVector)
             if nchunks == 1
                 acc = _combine(R, acc, functional_cells(R, fun, g, x, dvals, auxd, cells))
             else
-                parts = Vector{Float64}(undef, nchunks)
+                parts = fill(_init(R, T), nchunks)     # the partition may give fewer chunks than `nchunks`
                 @sync for (i, ch) in enumerate(Iterators.partition(cells, cld(length(cells), nchunks)))
                     Threads.@spawn parts[i] = functional_cells(R, fun, g, x, dvals, auxd, ch)
                 end
@@ -162,17 +206,17 @@ function _evaluate(R::Val, fun::KernelFunctional, x::AbstractVector)
         any(t -> t === :all, fun.fallback) || (dc = restrict(dc, fun.fallback))
         acc = _combine(R, acc, sum(dc))
     end
-    acc
+    acc::T
 end
 
-function functional_cells(R::Val, fun::KernelFunctional, g::Group{NSV,NSU,PF,TT,AUX,SV,SU,D}, x, dvals, auxd,
-                          cells) where {NSV,NSU,PF,TT,AUX,SV,SU,D}
+function functional_cells(R::Val, fun::KernelFunctional{F,US,T}, g::Group{NSV,NSU,PF,TT,AUX,SV,SU,D}, x, dvals, auxd,
+                          cells) where {F,US,T,NSV,NSU,PF,TT,AUX,SV,SU,D}
     ndl = fun.ndl
     xl = zeros(ndl)
     sg = zeros(ndl)
     signed = fun.signed
     tables, locs, pf = g.tables, g.locs, g.pf
-    acc = _init(R)
+    acc = _init(R, T)
     for cell in cells
         sc = g.cellmap[cell]
         gather_cell!(xl, fun.fields, x, dvals, sc)
@@ -184,7 +228,7 @@ function functional_cells(R::Val, fun::KernelFunctional, g::Group{NSV,NSU,PF,TT,
             Φ = point_curvature(g.geo, cg, q, cell, hu)
             FV = field_values(tables, locs, g.use, xl, q, iJt, Jt, Φ)
             Aq = map(a -> @inbounds(a[q, cell]), auxd)
-            v = pf.core(pf.ops, pf.coefs, FV, Aq, EMPTY_SLOTS, EMPTY_SLOTS)::Float64
+            v = pf.core(pf.ops, pf.coefs, FV, Aq, EMPTY_SLOTS, EMPTY_SLOTS)::T
             acc = _combine(R, acc, R isa Val{:sum} ? v * dV : v)
         end
     end
@@ -192,14 +236,14 @@ function functional_cells(R::Val, fun::KernelFunctional, g::Group{NSV,NSU,PF,TT,
 end
 
 "Facets `lfacets` (local indices of the class) of a skeleton class: both cells gathered, the integrand at the facet points."
-function functional_cells(R::Val, fun::KernelFunctional, g::SkeletonGroup{NSV,NSU,PF,TT,AUX,SV,SU,D}, x, dvals, auxd,
-                          lfacets) where {NSV,NSU,PF,TT,AUX,SV,SU,D}
+function functional_cells(R::Val, fun::KernelFunctional{F,US,T}, g::SkeletonGroup{NSV,NSU,PF,TT,AUX,SV,SU,D}, x, dvals, auxd,
+                          lfacets) where {F,US,T,NSV,NSU,PF,TT,AUX,SV,SU,D}
     ndl = fun.ndl
     xl = zeros(2ndl)
     tables, locs, pf = g.tables, g.locs, g.pf
     skel, facets = g.skel, g.facets
     hu = hess_use(g)
-    acc = _init(R)
+    acc = _init(R, T)
     for lf in lfacets
         f = facets[lf]
         gather_cell!(xl, fun.fields, x, dvals, skel.cells[1, f])
@@ -209,7 +253,7 @@ function functional_cells(R::Val, fun::KernelFunctional, g::SkeletonGroup{NSV,NS
             dS, iJs, Φs = side_geometry(g, cgs, q, lf, hu)
             FV = field_values_sides(tables, locs, g.use, xl, q, iJs, Φs)
             Aq = map(a -> @inbounds(a[q, lf]), auxd)
-            v = pf.core(pf.ops, pf.coefs, FV, Aq, EMPTY_SLOTS, EMPTY_SLOTS)::Float64
+            v = pf.core(pf.ops, pf.coefs, FV, Aq, EMPTY_SLOTS, EMPTY_SLOTS)::T
             acc = _combine(R, acc, R isa Val{:sum} ? v * dS : v)
         end
     end

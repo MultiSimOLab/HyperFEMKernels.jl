@@ -117,6 +117,14 @@ function group_em()
     add!("em_box_q2/matrixfree_prepare", :call, nothing, () -> prepare!(mf, x); exact=true)
     add!("em_box_q2/matrixfree_apply", :call, nothing, () -> mul!(y, mf, dx); value=() -> nrm(y), exact=true)
     add!("em_box_q2/spmv", :call, nothing, () -> mul!(y, Ak, dx); exact=true)
+    # a real energy functional of the displacement (`KernelFunctional`, built at the first call; no logarithm: the random
+    # state inverts cells)
+    dΩe = Measure(get_triangulation(U[1]), 4)
+    Ψe(∇u) = (F = one(∇u) + ∇u'; J = det(F); 0.5 * (tr(F' ⋅ F) - 3) + 5.0 * (J - 1)^2)
+    fe((u, φ)) = ∫(Ψe ∘ ∇(u) + 0.5 * (∇(φ) ⋅ ∇(φ)))dΩe
+    efun = Ref{Any}(nothing); eg = Ref(0.0); ek = Ref(0.0)
+    add!("em_box_q2/energy", :call, () -> (eg[] = sum(fe(FEFunction(U, x)))),
+         () -> (efun[] === nothing && (efun[] = KernelFunctional(fe, U)); ek[] = efun[](x)); value=() -> ek[])
     file = joinpath(ROOT, "benchmark", "meshes", "em_plate_n2.msh")
     isfile(file) || run(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $(joinpath(ROOT, "benchmark", "meshes", "generate.jl")) em 2`)
     rp, jp, Up, Vp = em_problem(GmshDiscreteModel(file), 1)     # other names: the closures above capture res, jac
@@ -268,6 +276,20 @@ function group_complex()
     jac(p, dp, q) = ∫(∇(q) ⋅ ∇(dp) - k2 * (q * dp))dΩ
     rng = MersenneTwister(1)
     assembly_cases!("helmholtz_c", res, jac, U, V, complex.(randn(rng, num_free_dofs(U)), randn(rng, num_free_dofs(U))))
+    # a complex functional (`KernelFunctional`, built at the first call; a base without complex functionals sums it with
+    # Gridap, as a base without a feature assembles with Gridap)
+    xf = complex.(randn(rng, num_free_dofs(U)), randn(rng, num_free_dofs(U)))
+    wh = FEFunction(U, complex.(randn(rng, num_free_dofs(U)), randn(rng, num_free_dofs(U))))
+    ff(p) = ∫(p * (conj ∘ wh) + k2 * (abs2 ∘ p))dΩ
+    gsum() = sum(ff(FEFunction(U, xf)))
+    cfun = Ref{Any}(nothing); cg = Ref(0.0im); ck = Ref(0.0im)
+    function cfun_call()
+        if cfun[] === nothing
+            cfun[] = try KernelFunctional(ff, U) catch err; err isa ArgumentError ? gsum : rethrow() end
+        end
+        ck[] = cfun[] === gsum ? gsum() : cfun[](xf)
+    end
+    add!("helmholtz_c/functional", :call, () -> (cg[] = gsum()), cfun_call; value=() -> abs(ck[]))
 end
 
 # --- fields on different subdomains (issue #85): submarine-like 2D on P2 triangles, three fields on four regions ------
