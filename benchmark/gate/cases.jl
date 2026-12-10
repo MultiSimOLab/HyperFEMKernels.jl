@@ -290,6 +290,17 @@ function group_complex()
         ck[] = cfun[] === gsum ? gsum() : cfun[](xf)
     end
     add!("helmholtz_c/functional", :call, () -> (cg[] = gsum()), cfun_call; value=() -> abs(ck[]))
+    # harmonic elastodynamics 3D Q2 (8³), a complex Young modulus with a loss factor that depends on x
+    me = Gridap.Geometry.UnstructuredDiscreteModel(CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (8, 8, 8)))
+    Ωe = Triangulation(me); dΩe = Measure(Ωe, 4)
+    Ve = TestFESpace(me, ReferenceFE(lagrangian, VectorValue{3,Float64}, 2); dirichlet_tags=[21], vector_type=Vector{ComplexF64})
+    Ue = TrialFESpace(Ve, VectorValue(0.0, 0.0, 0.0))
+    Ee = CellField(x -> 100.0 * (1 + 0.05im * (1 + x[1])), Ωe)
+    σe(E, e) = (E / 1.3) * e + (E * 0.3 / (1.3 * 0.4)) * tr(e) * one(e)
+    ez = VectorValue(0.0, 0.0, 1.0)
+    rese(u, v) = ∫(ε(v) ⊙ (σe ∘ (Ee, ε(u))) - 9.0 * (v ⋅ u) - v ⋅ ez)dΩe
+    jace(u, du, v) = ∫(ε(v) ⊙ (σe ∘ (Ee, ε(du))) - 9.0 * (v ⋅ du))dΩe
+    assembly_cases!("elastodyn_c", rese, jace, Ue, Ve, complex.(randn(rng, num_free_dofs(Ue)), randn(rng, num_free_dofs(Ue))))
 end
 
 # --- fields on different subdomains (issue #85): submarine-like 2D on P2 triangles, three fields on four regions ------

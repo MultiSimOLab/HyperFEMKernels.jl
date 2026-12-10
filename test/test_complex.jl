@@ -6,8 +6,8 @@
 # products with interleaved parts, point by point, several cell shapes); complex data reduced to real values in a
 # real form; the linear-map shortcut and the factorised Jacobian with complex values (data, a PML tensor, the
 # linearity guard); skeleton integrals in one region (interior penalty) and interfaces between fields on different
-# subdomains (a field absent on a side is a complex zero); the unknown captured with complex values; and the clear
-# errors of what is not compiled for complex spaces yet.
+# subdomains (a field absent on a side is a complex zero); the unknown captured with complex values; harmonic
+# elastodynamics in 3D with a complex modulus; and the clear errors of what is not compiled for complex spaces yet.
 
 jac_paths(op) = [g.path for g in HK.work_summary(op).groups if g.kind === :jacobian]
 
@@ -367,4 +367,31 @@ end
     fs(p) = ∫(sqrt ∘ (p - 1.0))h.dΩ
     J = @test_logs KernelFunctional(fs, h.U)
     @test isempty(J.fallback) && isapprox(J(x), sum(fs(FEFunction(h.U, x))); rtol=TOL)
+end
+
+@testset "harmonic elastodynamics 3D with a complex modulus equals Gridap (hexahedra Q2, tetrahedra P2)" begin
+    σ(E, e) = (E / 1.3) * e + (E * 0.3 / (1.3 * 0.4)) * tr(e) * one(e)       # Poisson ratio 0.3, Young modulus E
+    for simplex in (false, true)
+        model = CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (3, 3, 3)); simplex && (model = simplexify(model))
+        Ω = Triangulation(model); dΩ = Measure(Ω, 4)
+        Γ = BoundaryTriangulation(model; tags=[22]); dΓ = Measure(Γ, 4); n = get_normal_vector(Γ)
+        V = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{3,Float64}, 2); dirichlet_tags=[21], vector_type=Vector{ComplexF64})
+        U = TrialFESpace(V, VectorValue(0.0, 0.0, 0.0))
+        Ex = CellField(x -> 100.0 * (1 + 0.05im * (1 + x[1])), Ω)            # a loss factor that depends on x, as data
+        mk(ω, E) = ((u, v) -> ∫(ε(v) ⊙ ((e -> σ(E, e)) ∘ ε(u)) - ω^2 * (v ⋅ u) + ε(v) ⊙ (σ ∘ (Ex, ε(u))))dΩ - ∫(v ⋅ n)dΓ,
+                    (u, du, v) -> ∫(ε(v) ⊙ ((e -> σ(E, e)) ∘ ε(du)) - ω^2 * (v ⋅ du) + ε(v) ⊙ (σ ∘ (Ex, ε(du))))dΩ)
+        x = randn(ComplexF64, num_free_dofs(U))
+        op = @test_logs KernelOperator(mk(3.0, 100.0 * (1 + 0.05im))..., U, V; nthreads=1)
+        c = check(mk(3.0, 100.0 * (1 + 0.05im))..., U, V, x; op)
+        @test nofallback_c(op) && c.res < TOL && c.jac < TOL
+        @test all(==(:linear_maps), jac_paths(op)) && all(a -> a.bytes == 0, HK.allocations(op, x))
+        HK.reset_counters!()
+        op2 = update(op, mk(4.0, 100.0 * (1 + 0.08im))...)                    # another frequency and loss factor
+        c2 = check(mk(4.0, 100.0 * (1 + 0.08im))..., U, V, x; op=op2)
+        @test HK.counters()[:update_fast] == 1 && c2.res < TOL && c2.jac < TOL
+        rc(u, v) = ∫(ε(v) ⊙ ((e -> σ(100.0 * (1 + 0.05im), e)) ∘ ε(u)) - 9.0 * (v ⋅ u))dΩ     # a constant modulus only:
+        jc(u, du, v) = ∫(ε(v) ⊙ ((e -> σ(100.0 * (1 + 0.05im), e)) ∘ ε(du)) - 9.0 * (v ⋅ du))dΩ  # one element matrix per shape
+        opc = KernelOperator(rc, jc, U, V; nthreads=1)
+        @test any(HK.is_uniform, opc.jgroups) && check(rc, jc, U, V, x; op=opc).jac < TOL
+    end
 end
