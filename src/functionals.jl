@@ -59,6 +59,7 @@ function KernelFunctional(f, U::FESpace; reduce::Symbol=:sum, nthreads::Int=Thre
     end
     trian = get_triangulation(Us[1])
     D = num_point_dims(trian)
+    check_same_model(Us)
     why = unsupported_spaces(Us, Us)                # as the operator: fields on cells of another dimension
     regions, rmap = Region[], RegionMap()
     if why === nothing
@@ -82,6 +83,7 @@ function KernelFunctional(f, U::FESpace; reduce::Symbol=:sum, nthreads::Int=Thre
     Tv === ComplexF64 && signed &&
         throw(ArgumentError("HyperFEMKernels: KernelFunctional does not support H(div) fields with complex values yet"))
     forms, fb = capture(f, probes(U, :unknown))
+    check_form_models(forms, field_spaces(U))
     sig = signature(forms, fb)
     T = functional_type(forms, f, U, fb, Tv)
     skel = SkeletonData[]
@@ -130,6 +132,7 @@ function update(fun::KernelFunctional{F0,US,T0}, f) where {F0,US,T0}
     U = fun.U
     D = num_point_dims(get_triangulation(field_spaces(U)[1]))
     forms, fb = capture(f, probes(U, :unknown))
+    check_form_models(forms, field_spaces(U))
     sig = signature(forms, fb)
     debug_update() && println("HyperFEMKernels: update of a KernelFunctional (", sig == fun.sig ? "fast path" : "full path; $(signature_diff(sig, fun.sig))", ")")
     if sig == fun.sig

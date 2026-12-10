@@ -37,6 +37,29 @@ function unsupported_spaces(Us, Vs)
     nothing
 end
 
+"""
+Every space is defined on the same background model; Gridap refuses fields on different models, and the kernels would
+read the geometry of the first one (#94).
+"""
+function check_same_model(spaces)
+    m = Geometry.get_background_model(get_triangulation(first(spaces)))
+    all(s -> Geometry.get_background_model(get_triangulation(s)) === m, spaces) ||
+        throw(ArgumentError("HyperFEMKernels: the FE spaces are defined on different background models (not supported): " *
+                            "build every field on the same model"))
+    nothing
+end
+
+"Every integral of `forms` is on the background model of the spaces `Us` (a measure built on another model, #94)."
+function check_form_models(forms, Us)
+    m = Geometry.get_background_model(get_triangulation(first(Us)))
+    for fm in forms
+        Geometry.get_background_model(fm.trian) === m ||
+            throw(ArgumentError("HyperFEMKernels: an integral is on a triangulation of another background model than the " *
+                                "FE spaces (not supported): build the measures on the model of the spaces"))
+    end
+    nothing
+end
+
 "Whether every field is defined on the cells of the first one, in the same order (cells of the background model)."
 function same_cells(Us)
     c1 = model_cells(Us[1])

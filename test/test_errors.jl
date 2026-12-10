@@ -10,6 +10,15 @@
     @test_throws ArgumentError KernelOperator(p.res, (u, du, v) -> ∫(u * du)p.dΩ, p.U, p.V)
     @test_throws ArgumentError KernelOperator(p.res, (u, du, v) -> ∫(∇(du) ⋅ ∇(v) + u * v)p.dΩ, p.U, p.V)
     @test_throws ArgumentError update(KernelOperator(p.res, p.jac, p.U, p.V), (u, v) -> ∫(u * u)p.dΩ, p.jac)
+    # fields on different background models (#94): Gridap refuses them; the kernels gave a wrong result
+    mB = CartesianDiscreteModel((0, 2, 0, 2), (5, 4)); dB = Measure(Triangulation(mB), 2)
+    VB = TestFESpace(mB, ReferenceFE(lagrangian, Float64, 1)); UB = TrialFESpace(VB)
+    X = MultiFieldFESpace([p.U, UB]); Y = MultiFieldFESpace([p.V, VB])
+    @test_throws ArgumentError KernelOperator(((u, q), (v, w)) -> ∫(∇(v) ⋅ ∇(u))p.dΩ + ∫(q * w)dB,
+                                              ((u, q), (du, dq), (v, w)) -> ∫(∇(v) ⋅ ∇(du))p.dΩ + ∫(dq * w)dB, X, Y)
+    @test_throws ArgumentError KernelFunctional(((u, q),) -> ∫(u * u)p.dΩ + ∫(q * q)dB, X)
+    # a measure on mB: Gridap's check when the form is read (`check_form_models` if Gridap's checks are off)
+    @test_throws Exception KernelOperator((u, v) -> ∫(∇(v) ⋅ ∇(u))dB, (u, du, v) -> ∫(∇(v) ⋅ ∇(du))dB, p.U, p.V)
 end
 
 @testset "check reports relative differences" begin

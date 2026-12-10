@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Fix: piecewise-linear operations taken as linear (#90).** The linearity check of the linear-map shortcut used
+  one random input, always positive, so `a > 0 ? a * v : 0` applied to the unknown was taken as linear and gave a
+  wrong residual and Jacobian. The check now uses an input with both signs, its opposite and both times 1000, and a
+  term that throws on them is not linear: such a term takes the dual numbers. A branch on the sign of an input (or of
+  a combination of inputs) is always seen; one at another threshold `t`, unless every input is below `|t|/1000`.
+  Linear terms take the same path, with the same values. A term linear only where its inputs are positive
+  (`abs(ρ) * v`, `max(ρ, 0.0) * v` of a density) now takes the dual numbers too: write it without the branch to keep
+  the linear maps (`HFK_DEBUG_LINEAR=1` reports it).
+- **Fix: fields or measures on different background models (#94)** are an `ArgumentError` when an operator or a
+  functional is built or updated. Before, the kernels read the geometry of the model of the first field and gave a
+  wrong result.
+
 - **`KernelFunctional` of fields on different subdomains.** A functional of a multi-field space whose fields live on
   different cells is compiled by regions as the operator, real and complex, instead of being summed entirely by Gridap:
   volume and boundary integrals once per region they cross, skeleton and interface integrals by pairs of regions (a

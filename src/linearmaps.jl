@@ -87,6 +87,11 @@ ncomp(::Type{<:Complex}) = 1
 unit_value(::Type{T}, k) where {T<:Complex} = one(T)
 rand_value(::Type{T}) where {T<:Complex{<:AbstractFloat}} = T(rand(), rand())
 rand_value(::Type{T}) where {S,T<:MultiValue{S,<:Complex{<:AbstractFloat}}} = T(ntuple(_ -> complex(rand(), rand()), ncomp(T)))
+# random values with both signs (the linearity check): a branch on the sign of an input is taken both ways
+rand_signed(::Type{<:Real}) = 2rand() - 1
+rand_signed(::Type{T}) where {T<:MultiValue} = T(ntuple(_ -> 2rand() - 1, ncomp(T)))
+rand_signed(::Type{T}) where {T<:Complex{<:AbstractFloat}} = T(2rand() - 1, 2rand() - 1)
+rand_signed(::Type{T}) where {S,T<:MultiValue{S,<:Complex{<:AbstractFloat}}} = T(ntuple(_ -> complex(2rand() - 1, 2rand() - 1), ncomp(T)))
 
 "Types of `FV[f]` (value, gradient and, for nodal fields, Hessian) of a field."
 field_types(::FieldTable{D,Float64}) where {D} = (Float64, VectorValue{D,Float64}, TensorValue{D,D,Float64,D * D})
@@ -281,7 +286,10 @@ end
 
 Linear map of one term: entries at the positions that are nonzero for any of the parameter sets
 `opsets` (actual parameters first), with the values of the actual parameters; linearity in the
-state inputs is checked on random inputs with every parameter set.
+state inputs is checked with every parameter set on a random input with both signs, its opposite and both times
+1000, so a piecewise-linear operation is not taken as linear (#90): a branch on the sign of an input or of a
+combination of inputs always, one at another threshold `t` unless every input is below `|t|/1000` in absolute value.
+A term that throws on those inputs (with the actual parameters) is not linear either.
 """
 function term_map(coeffs, opsets, types, gidx, ::Type{T}=Float64) where {T}
     m = SparseMapT{T}()
@@ -305,14 +313,22 @@ function term_map(coeffs, opsets, types, gidx, ::Type{T}=Float64) where {T}
             any(c -> c[idx] != 0, cu) && push!(m, (Int32(idx), Int32(g), Int32(k), cu[1][idx]))
         end
     end
-    # joint linearity check on random inputs (complex ones for complex inputs)
-    Sr = Tuple(rand_value(X) for X in types)
-    sr = [comp(Sr[findfirst(==(g), gidx)], k) for (g, k) in units]
-    for (q, o) in enumerate(opsets)
-        direct = coeffs(Sr, o)
-        mapped = reduce(+, (cols[q][u] .* sr[u] for u in eachindex(sr)))
-        err = norm(direct - mapped) / max(norm(direct), 1.0)
-        err <= 1e-12 || return "is not linear in its state inputs (rel. error $err$(q > 1 ? ", random parameters" : ""))"
+    # joint linearity check on random inputs with both signs (complex ones for complex inputs), their opposite and
+    # the same inputs scaled up
+    S1 = Tuple(rand_signed(X) for X in types)
+    for (Sr, scale) in ((S1, 1.0), (map(-, S1), -1.0), (map(x -> 1e3 * x, S1), 1e3), (map(x -> -1e3 * x, S1), -1e3))
+        sr = [scale * comp(S1[findfirst(==(g), gidx)], k) for (g, k) in units]
+        for (q, o) in enumerate(opsets)
+            direct = try
+                coeffs(Sr, o)
+            catch err
+                (err isa InterruptException || q > 1) && rethrow()     # random parameters: `LinearForm` retries without them
+                return "is not linear in its state inputs (it throws on some of them: $(first(split(sprint(showerror, err), '\n'))))"
+            end
+            mapped = reduce(+, (cols[q][u] .* sr[u] for u in eachindex(sr)))
+            err = norm(direct - mapped) / max(norm(direct), abs(scale))
+            err <= 1e-12 || return "is not linear in its state inputs (rel. error $err$(q > 1 ? ", random parameters" : ""))"
+        end
     end
     m
 end
