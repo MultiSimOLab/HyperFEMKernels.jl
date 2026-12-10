@@ -37,6 +37,12 @@ function unsupported_spaces(Us, Vs)
     nothing
 end
 
+"Whether every field is defined on the cells of the first one, in the same order (cells of the background model)."
+function same_cells(Us)
+    c1 = model_cells(Us[1])
+    all(f -> (c = model_cells(Us[f]); length(c) == length(c1) && c == c1), 2:length(Us))
+end
+
 """
     field_regions(Us, Vs) -> (regions, rmap, nrows)
 
@@ -49,11 +55,11 @@ function field_regions(Us, Vs)
     nd = [length(testitem(get_cell_dof_ids(Vs[f]))) for f in 1:nf]
     toff = cumsum([0; [num_free_dofs(v) for v in Vs]])
     uoff = cumsum([0; [num_free_dofs(u) for u in Us]])
-    c1 = model_cells(Us[1])
-    if !isempty(c1) && all(f -> (c = model_cells(Us[f]); length(c) == length(c1) && c == c1), 2:nf)
+    if !isempty(model_cells(Us[1])) && same_cells(Us)
         # every field on every cell, in the same order: one region, numbered as the fields (no map of the model)
-        fls = FieldLayout[FieldLayout(cell_dof_matrix(Vs[f], nd[f]), cell_dof_matrix(Us[f], nd[f]), toff[f], uoff[f],
-                                      sum(nd[1:f-1]; init=0), nd[f], cell_signs(Vs[f], nd[f]); field=f) for f in 1:nf]
+        fls = FieldLayout[(t = cell_dof_matrix(Vs[f], nd[f]);
+                           FieldLayout(t, Us[f] === Vs[f] ? t : cell_dof_matrix(Us[f], nd[f]), toff[f], uoff[f],
+                                       sum(nd[1:f-1]; init=0), nd[f], cell_signs(Vs[f], nd[f]); field=f)) for f in 1:nf]
         return [Region(fls, sum(nd), Int32[], Int32[], 0)], RegionMap(), toff[end]
     end
     mc = Vector{Int32}[Vector{Int32}(model_cells(s)) for s in Us]   # typed: the loops below over every cell are inferred
@@ -159,11 +165,12 @@ end
 The terms with the fields of each side renumbered to the order of its region (`glp`, `glm`: local index of each global
 field in the plus and minus regions, 0 if absent). A field on a side where it is not defined is zero there, as in
 Gridap (`jump(s)` on the boundary of the subdomain of `s` is `±s`, `mean(s)` is `s/2`); with `warn = true` this is
-reported once per field and side.
+reported once per field and side. `cplx`: the spaces have complex values, and so has that zero (`sqrt ∘ (s.⁻ - 1.0)`
+is then `sqrt(-1 + 0im)`, as in Gridap, instead of an error).
 """
-function side_terms(terms::Vector{Term}, glp::Vector{Int}, glm::Vector{Int}, trian; warn::Bool=false)
+function side_terms(terms::Vector{Term}, glp::Vector{Int}, glm::Vector{Int}, cplx::Bool, trian; warn::Bool=false)
     zeroed = Set{Tuple{Int,Symbol}}()
-    out = Term[Term(t.coef, side_fields(t.expr, glp, glm, zeroed), t.weights, t.jacobians) for t in terms]
+    out = Term[Term(t.coef, side_fields(t.expr, glp, glm, cplx, zeroed), t.weights, t.jacobians) for t in terms]
     if warn
         for (f, side) in sort!(collect(zeroed))
             msg = "HyperFEMKernels: field $f is not defined on the $side side of some facets of a $(nameof(typeof(trian))): " *
@@ -173,14 +180,14 @@ function side_terms(terms::Vector{Term}, glp::Vector{Int}, glm::Vector{Int}, tri
     end
     out
 end
-function side_fields(n::Leaf, glp::Vector{Int}, glm::Vector{Int}, zeroed)
+function side_fields(n::Leaf, glp::Vector{Int}, glm::Vector{Int}, cplx::Bool, zeroed)
     f = (n.side === :minus ? glm : glp)[n.field]
     f > 0 && return Leaf(n.role, f, n.deriv, n.T, n.points, n.side)
     push!(zeroed, (n.field, n.side))
-    Const(zero(n.T))
+    Const(zero(cplx && n.role === :unknown ? complex_leaf_type(n.T) : n.T))    # test and trial functions are real
 end
-side_fields(n::Op, glp::Vector{Int}, glm::Vector{Int}, zeroed) = Op(n.f, Node[side_fields(a, glp, glm, zeroed) for a in n.args])
-side_fields(n, glp::Vector{Int}, glm::Vector{Int}, zeroed) = n
+side_fields(n::Op, glp::Vector{Int}, glm::Vector{Int}, cplx::Bool, zeroed) = Op(n.f, Node[side_fields(a, glp, glm, cplx, zeroed) for a in n.args])
+side_fields(n, glp::Vector{Int}, glm::Vector{Int}, cplx::Bool, zeroed) = n
 
 "The block mask of a skeleton (`2nf × 2nf` over (side, global field)) restricted to the fields of the regions `pair`."
 function region_skeleton_mask(mask::BitMatrix, regions::Vector{Region}, pair::NTuple{2,Int})
@@ -244,19 +251,22 @@ function region_skeleton_groups(form::Form, Us, regions::Vector{Region}, rmap::R
             sd = skel[k]
         end
         glp, glm = field_map(Ra, length(Us)), field_map(Rb, length(Us))
+        cplx = space_value_type(Us) === ComplexF64
         Up, Um = Us[region_fields(Ra)], Us[region_fields(Rb)]
         locp, locm = Tuple(fl.loc for fl in Ra.fields), Tuple(fl.loc for fl in Rb.fields)
         for kk in order
-            terms = side_terms(bykey[kk], glp, glm, trian; warn=true)
+            terms = side_terms(bykey[kk], glp, glm, cplx, trian; warn=true)
             # a side without the fields of a term contributes nothing there (zero extension): no group without test
             # functions, nor a Jacobian group without trial functions
-            isempty(leaves(terms, :test)) && continue
-            !isempty(leaves(bykey[kk], :trial)) && isempty(leaves(terms, :trial)) && continue
+            if !isempty(leaves(bykey[kk], :test))        # (a functional has no test functions: nothing is dropped)
+                isempty(leaves(terms, :test)) && continue
+                !isempty(leaves(bykey[kk], :trial)) && isempty(leaves(terms, :trial)) && continue
+            end
             for cls in classes[kk]
                 facets = filter(f -> (rp[f], rm[f]) == pair, cls.facets)
                 isempty(facets) && continue
                 push!(out, SkeletonGroup(terms, trian, Up, Um, locp, locm, D, Ra.ndl, sd, merge(cls, (facets=facets,)), previous;
-                                         linear_maps, scells=(Ra.scells, Rb.scells), sidemap=(glp, glm)))
+                                         linear_maps, scells=(Ra.scells, Rb.scells), sidemap=(glp, glm, cplx)))
             end
         end
     end

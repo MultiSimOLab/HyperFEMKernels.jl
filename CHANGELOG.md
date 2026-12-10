@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **`KernelFunctional` of fields on different subdomains.** A functional of a multi-field space whose fields live on
+  different cells is compiled by regions as the operator, real and complex, instead of being summed entirely by Gridap:
+  volume and boundary integrals once per region they cross, skeleton and interface integrals by pairs of regions (a
+  field on a side of a facet where its space is not defined is zero there, as in Gridap, with a warning; facets
+  without any of the fields evaluate the integrand at zero). `reduce = :min`/`:max` work across regions. An integral
+  that uses a field on cells where its space is not defined is still summed by Gridap, with a warning (Gridap takes
+  the field as zero there: integrate on the cells of the field to compile it); so is a functional of fields on
+  different subdomains that the kernels cannot number by regions (H(div) fields, cells of several types). With every
+  field on every cell nothing changes (bit-identical). Performance gate, case `subdomains_cif/functional` (a complex
+  power with three fields on four regions and two interfaces, Mac M5 Max, Julia 1.13): 0.64 ms (Gridap 5.1 ms) with
+  1 thread, 0.28 ms with 4.
+- **Complex spaces: the unknown is captured with complex values.** The weak form was read with real mock values of the
+  unknown, so a function that fails or has no method for a real zero (`sqrt ∘ (p - 1.0)`, `log`, a non-integer power,
+  a function with a `Complex` argument) sent the whole residual, Jacobian or functional to Gridap. They are compiled
+  now. With fields on different subdomains, a field on a side of a facet where it is not defined is a complex zero:
+  `sqrt ∘ (s.⁻ - 1.0)` gave a `DomainError` when the residual was assembled.
+- **A term without test function is an error.** A term of the residual without test function, or of the Jacobian
+  without test or trial function, also inside a sum (`∫(u * v + u * u)dΩ`), is an `ArgumentError` when the operator is
+  built or updated. Before, the kernels dropped it without warning; Gridap adds it to every entry of the element
+  vector, or fails when it assembles. A constant addend (`∫(a(u, v) + 0.0)dΩ`) counts as such a term: write `c * v`.
+- **Fix: a real `KernelFunctional` whose integrand cannot be evaluated at zero** (`sqrt ∘ (u - 1.0)`) threw when it was
+  built (since the complex functionals): its type is the value type of the spaces again, and Gridap sums it.
+
 - **`KernelFunctional` on complex-valued spaces.** The integrand is evaluated with complex field values (real and
   imaginary parts through the real tables) and `fun(x)` returns its type, fixed when the functional is built: `Float64`
   for a real integrand (`abs2 ∘ u`, `real ∘ (…)`, `imag ∘ (…)`), `ComplexF64` for a complex one (`u * (conj ∘ w)`), as
@@ -104,7 +127,7 @@
   integrand; a complex integrand on real spaces, a real unknown for a complex operator and a real `b` or `A` are clear
   errors. Helmholtz Q2 64² (Mac, Julia 1.13, 1 thread), Jacobian outside the uniform path: 7.7–8.3 ms with k(x) on
   the Cartesian mesh (Gridap 10.5–10.7 ms), 7.7–8.3 ms on its unstructured copy (Gridap 14.0–14.2 ms), 8.2–8.8 ms on
-  a non-affine mesh (Gridap 9.9–10.0 ms); on the uniform path 0.22 ms (Gridap 1.2 ms). Not yet for complex spaces: the matrix-free Jacobian, `KernelFunctional`, H(div) fields (clear errors).
+  a non-affine mesh (Gridap 9.9–10.0 ms); on the uniform path 0.22 ms (Gridap 1.2 ms). Not yet for complex spaces: the matrix-free Jacobian, H(div) fields (clear errors).
 - **One element matrix per cell shape.** When the cells of a Jacobian group are translates of at most 8 shapes
   (detected once from the node coordinates, with the round-off tolerance of the affine-cell detection) and the
   integrand reads only test and trial functions and numbers (no unknown, no data that changes from cell to cell),
@@ -117,8 +140,8 @@
 - **A field on other cells no longer fails.** A multi-field space with a field whose space lives on other cells than
   the first field (a sub-triangulation, or the same cells in another order) made `KernelOperator` fail
   (`BoundsError`) or, with as many cells, assemble a wrong matrix without warning, and `KernelFunctional` read out of
-  bounds. The operator now compiles them by regions ("Fields on different subdomains" above); a functional of them is
-  summed by Gridap, with a warning.
+  bounds. The operator now compiles them by regions ("Fields on different subdomains" above), and a functional of them
+  too (first entry).
 - **p-multigrid transfers without tasks on one thread.** `prolongate!`/`restrict!` no longer spawn a task for a
   colour handled by one chunk (they allocated ~8 KB per call with one thread).
 - **Docs:** after changing a value the form uses (a number in it, or a value read inside one of its functions), call

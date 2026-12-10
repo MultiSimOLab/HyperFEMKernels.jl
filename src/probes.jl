@@ -150,7 +150,8 @@ end
 
 Cell-wise array returned when a probe is evaluated at the quadrature points. Its items are
 mock values with the shapes Gridap expects (points for the unknown, points × 1 basis for test
-functions, points × 1 × 1 for trial functions), used only for return-type inference.
+functions, points × 1 × 1 for trial functions), used only for return-type inference: zeros of the value
+type of the probe, complex for the unknown of a complex-valued space.
 """
 struct ProbeArray{T,N} <: AbstractVector{Array{T,N}}
     probe::ProbeField
@@ -168,8 +169,15 @@ end
 function Arrays.evaluate!(cache, p::ProbeField, x::CellPoint)
     np = length(testitem(get_data(x)))
     N = p.role === :unknown ? 1 : p.role === :test ? 2 : 3
-    ProbeArray{probe_valtype(p),N}(p, x, length(get_data(x)), np)
+    T = probe_valtype(p)
+    # the unknown of a complex-valued space is complex: Gridap infers the types of the operations, and tries the functions
+    # of the weak form, with complex mocks (`sqrt ∘ (u - 1.0)`, a function of a `Complex`); the leaf read from the probe
+    # keeps the real type of the shape functions (`to_node`, `probe_valtype`)
+    p.role === :unknown && complex_values(p.data) && (T = complex_leaf_type(T))
+    ProbeArray{T,N}(p, x, length(get_data(x)), np)
 end
+"Whether the free values of space `s` are complex (`false` for a probe without space)."
+complex_values(s) = s !== nothing && eltype(get_vector_type(s)) <: Complex
 
 # Whether an array holds a probe: a `ProbeArray`, a `ProbeCellData`, or a lazy array built over one:
 # in its arguments, in its array of maps (`lazy_map(evaluate, fields, points)` takes the field array

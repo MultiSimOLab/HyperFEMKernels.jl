@@ -331,6 +331,23 @@ function group_subdomains()
             ∫((u.⁻ ⋅ nw) * q.⁺ + p.⁺ * (v.⁻ ⋅ nw))dΓw + ∫((u.⁻ ⋅ na) * qa.⁺ + pa.⁺ * (v.⁻ ⋅ na))dΓa
         assembly_cases!(Tv === Float64 ? "subdomains_if" : "subdomains_cif", (x, y) -> Bi(x, y) - ∫(y[3])dΩa,
                         (x, dx, y) -> Bi(dx, y), X, Y, x)
+        if Tv === ComplexF64
+            # a power-like functional of the three fields (`KernelFunctional` by regions, built at the first call): an
+            # integral across two regions, a Biot-like one and the two interfaces. A base that does not compile it sums it
+            # with Gridap (entirely, or after the error of a base without complex functionals)
+            sqv(v) = sum(abs2, v.data)
+            fpow((p, u, pa)) = ∫(k * (abs2 ∘ p) + (sqv ∘ ∇(p)))dΩp + ∫(p * (conj ∘ (∇ ⋅ u)) + (∇(p) ⋅ (conj ∘ u)) + sqv ∘ u)dΩc +
+                               ∫(p.⁺ * (conj ∘ (u.⁻ ⋅ nw)))dΓw + ∫(pa.⁺ * (conj ∘ (u.⁻ ⋅ na)))dΓa
+            gpow() = sum(fpow(FEFunction(X, x)))
+            pfun = Ref{Any}(nothing); pg = Ref(0.0im); pk = Ref(0.0im)
+            function pfun_call()
+                if pfun[] === nothing
+                    pfun[] = try KernelFunctional(fpow, X) catch err; err isa ArgumentError ? gpow : rethrow() end
+                end
+                pk[] = pfun[] === gpow ? gpow() : pfun[](x)
+            end
+            add!("subdomains_cif/functional", :call, () -> (pg[] = gpow()), pfun_call; value=() -> abs(pk[]))
+        end
         if Tv === Float64
             # frequency sweep with the interfaces: a new wavenumber (`update`, fast path) and the Jacobian, against a new
             # Gridap operator

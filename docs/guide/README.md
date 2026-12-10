@@ -81,6 +81,8 @@ The [README](../../README.md) has the short overview.
   depends on the values fails at assembly instead, as on real spaces before). Not yet for complex spaces: the
   matrix-free Jacobian and H(div) fields wherever they are compiled (clear errors). `KernelFunctional` returns the
   type of its integrand (see "Scalar functionals"). Skeleton and interface integrals of complex spaces are compiled point by point.
+  The weak form is captured with complex values of the unknown, so functions that need them are compiled
+  (`sqrt ∘ (p - 1.0)`, a function with a `Complex` argument); the test and trial functions are real.
 - **Cheap updates.** Numbers in the weak form (load factors, time steps, material parameters) are
   run-time parameters: `update(op, res, jac)` with forms of the same structure (same measures,
   operations and constants up to their values, same FE functions, functions of the coordinates of
@@ -355,6 +357,10 @@ On complex-valued spaces `fun(x)` has the type of the integrand, as `sum(∫(…
 `∫(abs2 ∘ p)dΩ`, `ComplexF64` for `∫(p * (conj ∘ q))dΩ` (a power `½ Re ∫ p v̄`: `0.5 * real(fun(x))`, or
 `∫(real ∘ (…))` inside). `u ⋅ v` does not conjugate: `|u|²` is `u ⋅ (conj ∘ u)`. `:min`/`:max` need a real integrand.
 
+The fields of a multi-field space may live on different subdomains (an acoustic pressure in the fluid, a displacement
+in the solid): the functional is compiled by regions as the operator, with the interfaces between them, real and
+complex. See the limitations below for what Gridap still sums.
+
 ### Internal variables
 
 Gridap's `update_state!(updater, states..., fields...)` is executed by the engine with the same
@@ -385,7 +391,10 @@ update_state!(KernelUpdater(upd), A, F ∘ ∇(uh)', F ∘ ∇(uh⁻)')   # same
   defined is an error when the operator is built. Skeleton and interface integrals between regions are compiled too
   (each side with the fields of its region; a field on a side where it is not defined is zero there, as in Gridap,
   with a warning), also on complex-valued spaces. Not yet for them: `jacobian = :matrixfree`, `BlockJacobi`, p-multigrid, H(div) fields and
-  `nonzero_positions` (clear errors); a `KernelFunctional` of them is summed by Gridap.
+  `nonzero_positions` (clear errors). A `KernelFunctional` of them is compiled by regions too; Gridap still sums, with
+  a warning, an integral that uses a field on cells where its space is not defined (it takes the field as zero there)
+  and the whole functional when the kernels cannot number the fields by regions (H(div) fields on different
+  subdomains, cells of several types).
 - p-multigrid for single-field problems; multi-field (u, φ) saddle points need a block smoother and
   are not covered yet (use `LaggedAssembled` with HyperFEM's block preconditioners).
 - Shared-memory parallelism (threads). Distributed runs with GridapDistributed and GPU execution

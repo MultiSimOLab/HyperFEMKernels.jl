@@ -60,7 +60,8 @@ Helmholtz 3D Q2 with a wavenumber that depends on x on an unstructured copy of 1
 `KernelFunctional`; group `complex`, needs a base with complex-valued spaces; a base without complex functionals sums
 that functional with Gridap); three fields on four subdomains of a mapped 2D P2 mesh, real and
 complex (residual, Jacobian); an integral across two of them with an FE function as data plus a boundary integral
-with the normal; the fluid–structure interfaces between regions, real and complex; and a frequency sweep with those
+with the normal; the fluid–structure interfaces between regions, real and complex, and a complex `KernelFunctional` of the three fields
+with those interfaces; and a frequency sweep with those
 interfaces (`update` with another wavenumber and the Jacobian, against a new Gridap operator) (group `subdomains`; a
 base without regions assembles them with Gridap). Both
 processes load the cases from the branch, so that they solve the same problems.
