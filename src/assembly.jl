@@ -874,6 +874,7 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     end
     trian = get_triangulation(Us[1])
     D = num_point_dims(trian)         # physical dimension (the cells may be lower-dimensional: manifold, see `GeoTable`)
+    check_same_model(vcat(collect(Us), collect(Vs)))
     why = unsupported_spaces(Us, Vs)
     why === nothing || return gridap_operator(res, jac, U, V, why, SparseMatrixAssembler(U, V), nthreads, cache_aux, linear_maps, jacobian)
     regions, rmap, nrows = field_regions(Us, Vs)          # regions.jl: one region when every field is on every cell
@@ -887,6 +888,7 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     end
     rforms, rfb = capture(res, probes(U, :unknown), probes(V, :test))
     jforms, jfb = capture(jac, probes(U, :unknown), probes(U, :trial), probes(V, :test))
+    check_form_models(rforms, Us); check_form_models(jforms, Us)
     check_value_types(Us, Vs, rforms, jforms, jacobian, signed)   # complex.jl
     check_slots(rforms, jforms)
     rsig, jsig = signature(rforms, rfb), signature(jforms, jfb)   # before compiling: the compile-time fallbacks follow from the structure
@@ -965,6 +967,7 @@ function update(op::KernelOperator, res, jac)
     t0 = time()
     rforms, rfb = capture(res, probes(op.U, :unknown), probes(op.V, :test))
     jforms, jfb = capture(jac, probes(op.U, :unknown), probes(op.U, :trial), probes(op.V, :test))
+    check_form_models(rforms, field_spaces(op.U)); check_form_models(jforms, field_spaces(op.U))
     rsig, jsig = signature(rforms, rfb), signature(jforms, jfb)
     t1 = time()
     rebound = rsig == op.rsig && jsig == op.jsig ? rebind_all(op, rforms, jforms) : nothing

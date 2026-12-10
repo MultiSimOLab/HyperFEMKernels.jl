@@ -62,6 +62,16 @@ end
     res(u, v) = ∫(∇(v) ⋅ ((K ∘ u) ⋅ ∇(u)))p.dΩ
     op = KernelOperator(res, jac, p.U, p.V)
     @test all(g -> g.lin !== nothing, op.rgroups)
+    # piecewise linear in the state input (#90): a branch on its sign, or at a threshold, is not linear
+    for (pw, dpw) in (((a, v) -> a > 0 ? a * v : zero(a * v), (a, v) -> a > 0 ? v : zero(v)),
+                      ((a, v) -> a > 0.6 ? 2.0 * a * v : a * v, (a, v) -> a > 0.6 ? 2.0 * v : v))
+        rp(u, v) = ∫(∇(v) ⋅ ∇(u) + (pw ∘ (u, v)))p.dΩ
+        jp(u, du, v) = ∫(∇(v) ⋅ ∇(du) + (dpw ∘ (u, v)) * du)p.dΩ
+        opp = KernelOperator(rp, jp, p.U, p.V; nthreads=1)
+        @test all(g -> g.lin === nothing, opp.rgroups)
+        c = check(rp, jp, p.U, p.V, randx(p.U; scale=1.0); op=opp)
+        @test c.res < TOL && c.jac < TOL
+    end
 end
 
 @testset "apply_maps on hand-built maps" begin
