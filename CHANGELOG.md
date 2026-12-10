@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **`KernelState` on a part of the triangulation of the spaces (#95)**: `∫(s * (u * v))dΩs` with `s` built on `dΩs`
+  and the spaces on the whole triangulation is compiled (before, an error). The state is only defined on its own cells:
+  integrating it elsewhere is an error. Gridap's `CellState` does not support this.
+- **Fix: a number in a boundary integral allocated at every assembly (#92)** (112 B with 1 thread, 2.4 kB with 4):
+  Gridap stores it per face, and it was read as auxiliary data. It is now a constant of the kernel, as in a volume
+  integral.
 - **Fix: piecewise-linear operations taken as linear (#90).** The linearity check of the linear-map shortcut used
   one random input, always positive, so `a > 0 ? a * v : 0` applied to the unknown was taken as linear and gave a
   wrong residual and Jacobian. The check now uses an input with both signs, its opposite and both times 1000, and a

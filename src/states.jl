@@ -57,6 +57,39 @@ CellData.get_triangulation(s::KernelState) = get_triangulation(s.points)
 CellData.DomainStyle(::Type{KernelState{T,P}}) where {T,P} = CellData.DomainStyle(P)
 CellData.get_data(::KernelState) = error("HyperFEMKernels: get_data cannot be called on a KernelState (project it to an FE space first)")
 
+"""
+    ExtendedState(state, trian)
+
+A `KernelState` seen from a triangulation `trian` that contains its own: Gridap moves the operands of an operation to
+a common triangulation (`s * (u * v)` with `s` on a part `Ωs` of the triangulation `Ω` of `u` goes to `Ω`), and
+moves the result back to `Ωs` when it is integrated with a measure of `Ωs`, where it is the state again (#95). It has
+no values on the other cells: evaluating it anywhere else is an error. Gridap's `CellState` cannot do this.
+"""
+struct ExtendedState{S<:KernelState,T<:Triangulation} <: CellField
+    state::S
+    trian::T
+end
+CellData.get_triangulation(e::ExtendedState) = e.trian
+CellData.DomainStyle(::Type{ExtendedState{S,T}}) where {S,T} = CellData.DomainStyle(S)
+CellData.get_data(::ExtendedState) =
+    error("HyperFEMKernels: a KernelState on a part of the triangulation is only defined there: integrate it with a measure of its own triangulation")
+
+function CellData.change_domain(s::KernelState, ttrian::Triangulation, ::CellData.DomainStyle)
+    strian = get_triangulation(s)
+    ttrian === strian && return s
+    Geometry.is_change_possible(strian, ttrian) && return ExtendedState(s, ttrian)     # any domain style: values at points
+    error("HyperFEMKernels: a KernelState can only be used on its own triangulation or on one that contains it")
+end
+function Arrays.evaluate!(cache, e::ExtendedState, x::CellPoint)     # evaluated directly (e.g. in update_states!)
+    get_triangulation(x) === get_triangulation(e.state) && return evaluate!(cache, e.state, x)
+    error("HyperFEMKernels: a KernelState on a part of the triangulation is only defined there: integrate it with a measure of its own triangulation")
+end
+function CellData.change_domain(e::ExtendedState, ttrian::Triangulation, ::CellData.DomainStyle)
+    ttrian === e.trian && return e
+    ttrian === get_triangulation(e.state) && return e.state
+    error("HyperFEMKernels: a KernelState on a part of the triangulation is only defined there: integrate it with a measure of its own triangulation")
+end
+
 "Lazy per-cell view of a `KernelState` (cell `i` → `view(M, :, i)`), what Gridap sees when it evaluates one."
 struct StateColumns{T} <: AbstractVector{SubArray{T,1,Matrix{T},Tuple{Base.Slice{Base.OneTo{Int}},Int},true}}
     M::Matrix{T}
