@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.3.0
+
+Complex-valued spaces (assembly, skeletons, interfaces, `KernelFunctional`, `update_states!`), fields on different
+subdomains (operators and functionals, with interfaces between them), one element matrix per cell shape, an API
+clean-up, and fixes of wrong results (#90, #94). Changes that can break code written for 0.2:
+
+- `KernelFunctional` has a third type parameter, the type of its value (`KernelFunctional{F,US,T}`).
+- A term of a residual without test function, or of a Jacobian without test or trial function, is an `ArgumentError`
+  (before, the kernels dropped it); so are fields or measures on different background models.
+- A term linear only where its state inputs are positive takes the dual numbers instead of the linear maps (#90).
+- The errors of fields on different subdomains are `ArgumentError`; `work_summary(op).fallback` entries are
+  `(kind, location, why)`.
+
 - **`KernelState` on a part of the triangulation of the spaces (#95)**: `∫(s * (u * v))dΩs` with `s` built on `dΩs`
   and the spaces on the whole triangulation is compiled (before, an error). The state is only defined on its own cells:
   integrating it elsewhere is an error. Gridap's `CellState` does not support this.
