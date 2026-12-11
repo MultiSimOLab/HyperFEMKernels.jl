@@ -113,6 +113,13 @@ end
     c = check(res2, jac2, p.U, p.V, x; op=op2)
     @test c.res < TOL && c.jac < TOL
     @test all(a -> a.bytes == 0, allocations(op, x))
+    # the number of the boundary integral is a constant of the kernel, not data per face (#92): no allocation in the
+    # whole assembly, and `update` with another number takes the fast path
+    op1 = KernelOperator(res, jac, p.U, p.V; nthreads=1)
+    b = allocate_residual(op1, x); A1 = allocate_jacobian(op1, x); residual!(b, op1, x); jacobian!(A1, op1, x)
+    @test (@allocated residual!(b, op1, x)) == 0 && (@allocated jacobian!(A1, op1, x)) == 0
+    HK.reset_counters!(); update(op1, res2, jac2)
+    @test HK.counters()[:update_fast] == 1
 end
 
 @testset "curved hexahedra: the kernel integrates on the faces of the cells (Gridap's mapped Cartesian faces are affine)" begin

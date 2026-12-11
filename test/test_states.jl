@@ -268,3 +268,26 @@ end
         @test ok && no_aux(su) && HK.allocations(su) == 0
     end
 end
+
+@testset "KernelState on a part of the triangulation of the spaces (#95)" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1), (8, 6))
+    Ω = Triangulation(model); dΩ = Measure(Ω, 4)
+    Ωs = Triangulation(model, findall([isodd(i) || i > 30 for i in 1:num_cells(Ω)])); dΩs = Measure(Ωs, 4)
+    V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=[7]); U = TrialFESpace(V, x -> 1 + x[1])
+    g(x) = 2 + x[1] * x[2]
+    s = KernelState(0.0, dΩs)
+    xs = get_cell_points(dΩs).cell_phys_point
+    for c in axes(s.values, 2), q in axes(s.values, 1)
+        s.values[q, c] = g(xs[c][q])
+    end
+    mk(a) = ((u, v) -> ∫(∇(v) ⋅ ∇(u) - v)dΩ + ∫(a * (u * v))dΩs, (u, du, v) -> ∫(∇(v) ⋅ ∇(du))dΩ + ∫(a * (du * v))dΩs)
+    op = @test_logs KernelOperator(mk(s)..., U, V; nthreads=1)
+    gop = get_algebraic_operator(FEOperator(mk(CellField(g, Ωs))..., U, V))    # the same values, as a function
+    x = randx(U)
+    @test isempty(op.fallback.rtrians) && isempty(op.fallback.jtrians)
+    @test reldiff(Algebra.residual(op, x), Algebra.residual(gop, x)) < 1e-12
+    @test reldiff(Algebra.jacobian(op, x), Algebra.jacobian(gop, x)) < 1e-12
+    @test_throws ErrorException sum(∫(s * FEFunction(U, x))dΩ)                     # integrated outside its cells
+    su, ok = check_update((a, b) -> (true, b), (KernelState(0.0, dΩs),), s * FEFunction(U, x))   # evaluated directly
+    @test ok
+end

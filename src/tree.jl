@@ -177,6 +177,19 @@ scale_node(n::Node, z) = Op(*, Node[Const(z), n])
 
 is_constant_value(v) = v isa Number || v isa MultiValue
 
+"The value of a `FaceCompressedVector` that is the same at every point of every face, or `nothing`."
+function constant_face_value(vals)
+    c = nothing
+    for a in vals, b in a, i in eachindex(b)
+        isassigned(b, i) || continue          # local faces without points (not on the triangulation)
+        v = b[i]
+        (v isa AbstractVector && !isempty(v) && is_constant_value(v[1])) || return nothing
+        c === nothing && (c = v[1])
+        all(==(c), v) || return nothing
+    end
+    c
+end
+
 function to_node(a::AbstractArray)
     a isa ProbeArray && return Leaf(a.probe.role, a.probe.field, a.probe.deriv, probe_valtype(a.probe), a.points, a.probe.side)
     if a isa LazyArray && a.maps isa Fill && a.maps.value isa Fields.ConstantField && is_constant_value(a.maps.value.value)
@@ -189,6 +202,10 @@ function to_node(a::AbstractArray)
     if a isa CompressedArray && length(a.values) == 1 && a.values[1] isa AbstractVector && !isempty(a.values[1]) &&
        is_constant_value(a.values[1][1]) && all(v -> v == a.values[1][1], a.values[1])
         return Const(a.values[1][1])               # the same, compressed (e.g. on a simplexified mesh)
+    end
+    if a isa Geometry.FaceCompressedVector         # a number in a boundary integral: Gridap stores it per face (#92)
+        c = constant_face_value(a.ctype_lface_pindex_to_value)
+        c === nothing || return Const(c)
     end
     if !contains_probe(a)
         # data that does not depend on the unknown/test/trial functions. An FE function (or its
