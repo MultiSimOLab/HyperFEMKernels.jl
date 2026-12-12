@@ -43,6 +43,52 @@ end
     end
 end
 
+@testset "field table: derivatives per node bit-identical to Gridap's derivatives of the whole basis" begin
+    # the tables combine the polynomial basis only for the scalar function of each node (`node_derivatives`);
+    # Gridap's evaluation of every dof (`dof_derivatives`, the path for any other basis) must give the same bits
+    m3 = CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (1, 1, 1)); m2 = CartesianDiscreteModel((0, 1, 0, 1), (1, 1))
+    V3 = VectorValue{3,Float64}
+    spaces = Any[(m3, Float64, 1), (m3, Float64, 2), (m2, Float64, 3), (simplexify(m2), Float64, 3),
+                 (simplexify(m3), Float64, 2), (simplexify(m2), VectorValue{2,Float64}, 2), (m3, V3, 1), (m3, V3, 2),
+                 (simplexify(m3), V3, 2), (m3, VectorValue{9,Float64}, 1), (m3, TensorValue{3,3,Float64,9}, 1),
+                 (m2, TensorValue{2,2,Float64,4}, 2), (CartesianDiscreteModel((0, 1), (1,)), Float64, 2)]
+    quad(m, o) = collect(Gridap.ReferenceFEs.get_coordinates(Gridap.ReferenceFEs.Quadrature(first(Gridap.Geometry.get_polytopes(m)), 2o)))
+    cases = Any[(FESpace(m, ReferenceFE(lagrangian, T, o)), quad(m, o), num_cell_dims(m)) for (m, T, o) in spaces]
+    # a manifold: vector space on a curve in 2D (reference gradients zero-padded)
+    model = CartesianDiscreteModel((0, 2, 0, 1), (2, 1))
+    Γ = BoundaryTriangulation(Triangulation(model, [1]), tags="interior")
+    xs = collect(Gridap.ReferenceFEs.get_coordinates(Gridap.ReferenceFEs.Quadrature(SEGMENT, 4)))
+    push!(cases, (FESpace(Γ, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2)), xs, 2))
+    for (V, xq, D) in cases
+        t = HK.FieldTable(V, xq, D)
+        fields = HK.uniform_value(get_data(get_fe_basis(V)), "basis")
+        @test fields isa Gridap.Fields.LinearCombinationFieldVector
+        dc = length(first(xq))
+        cols = [minimum(t.ldof[n, :]) for n in 1:t.nn]            # the dof of each node the table reads
+        comps = [findfirst(==(j), t.ldof[n, :]) for (n, j) in enumerate(cols)]
+        dS, ddS = HK.node_derivatives(fields, xq, cols, comps, dc)
+        gS, gdS = HK.dof_derivatives(fields, xq, cols, comps, dc)
+        @test isequal(dS, gS) && isequal(ddS, gdS)
+        # and the tables against Gridap's evaluation of the whole basis, entry by entry
+        grads = evaluate(Broadcasting(∇)(fields), xq)
+        hess = evaluate(Broadcasting(∇∇)(fields), xq)
+        pairs = HK.hess_pairs(D)
+        ok = true
+        for n in 1:t.nn, q in 1:length(xq)
+            j, c = cols[n], comps[n]
+            for K in 1:D
+                g = K > dc ? 0.0 : grads[q, j].data[K+dc*(c-1)]
+                ok &= isequal(t.dNt[n, K, q], g) && isequal(t.dN[q, n][K], g)
+            end
+            for (p, (a, b)) in enumerate(pairs)
+                h = (a > dc || b > dc) ? 0.0 : hess[q, j].data[a+dc*(b-1)+dc*dc*(c-1)]
+                ok &= isequal(t.ddNt[n, p, q], h)
+            end
+        end
+        @test ok
+    end
+end
+
 @testset "contiguity of component dofs (Gridap Lagrangian spaces)" begin
     _, t = tables_for(elasticity_3d(), 1)
     @test t isa HK.FieldTable{3,VectorValue{3,Float64},8,3,true}

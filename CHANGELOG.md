@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Performance: field tables of multi-component spaces.** `FieldTable` keeps one scalar function per node, but it
+  took the gradients and Hessians of every dof of the vector-valued basis from Gridap, whose cost grows as `nc³`
+  with the number of components `nc`: the polynomial basis is now evaluated once and only the scalar function of each
+  node is combined with Gridap's change-of-basis matrix, with the same terms in the same order (one path for any
+  `nc`; other bases keep Gridap's evaluation). The tables are bit-identical. Building a table goes from 135 to 0.3 ms
+  on a Q1 field with 9 components (vector or tensor 3×3), 531 to 2.0 ms on Q2 with 9, 2.5 to 0.19 ms on Q2 vec3, and
+  is not slower on scalar fields (Q1 hexahedra 0.046 → 0.017 ms). A table is built once per field and operator;
+  the cost was visible in small problems with a tensor field, such as HyperFEM's L2 projection of a stress.
 - **`AffineKernelOperator(a, l, U, V)`: linear problems as Gridap's `AffineFEOperator`.** `assemble_matrix_and_vector!(A, b, op)`
   assembles `A = K` of `a(du, v)` and `b = l − K_fD u_D` in one pass: the Dirichlet lift is computed with the element
   matrices of the Jacobian, on the cells with Dirichlet trial dofs, before they are scattered (also with one matrix per

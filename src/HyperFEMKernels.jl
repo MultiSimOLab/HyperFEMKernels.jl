@@ -41,7 +41,7 @@ using Gridap.TensorValues
 using Gridap.Algebra
 
 import Gridap.Arrays: CompressedArray, LazyArray, Broadcasting, testitem, array_cache, getindex!, evaluate
-import Gridap.Fields: BroadcastingFieldOpMap, IntegrationMap
+import Gridap.Fields: BroadcastingFieldOpMap, IntegrationMap, LinearCombinationFieldVector
 import Gridap.CellData: CellField, CellPoint, DomainContribution, ReferenceDomain
 import Gridap.TensorValues: MultiValue, ThirdOrderTensorValue, HighOrderTensorValue, meas, outer
 import Gridap.MultiField: MultiFieldStyle, ConsecutiveMultiFieldStyle
