@@ -16,6 +16,8 @@ Newton method on the matrix-free Jacobian with Krylov.jl and the preconditioner 
 `pmultigrid.jl`). `KernelFunctional` evaluates scalar functionals (energies, pointwise extrema such as the injectivity
 step) with the same kernels (`functionals.jl`). Complex-valued spaces split the real and imaginary parts over the real
 kernels (`complex.jl`); fields on different subdomains are numbered by regions of cells (`regions.jl`).
+`AffineKernelOperator` assembles the matrix and the vector of a linear problem in one pass, with the Dirichlet lift
+of Gridap's `AffineFEOperator` (`affine.jl`).
 """
 module HyperFEMKernels
 
@@ -43,7 +45,7 @@ import Gridap.Fields: BroadcastingFieldOpMap, IntegrationMap
 import Gridap.CellData: CellField, CellPoint, DomainContribution, ReferenceDomain
 import Gridap.TensorValues: MultiValue, ThirdOrderTensorValue, HighOrderTensorValue, meas, outer
 import Gridap.MultiField: MultiFieldStyle, ConsecutiveMultiFieldStyle
-import Gridap.FESpaces: get_vector_type
+import Gridap.FESpaces: get_vector_type, allocate_matrix_and_vector, assemble_matrix_and_vector!, assemble_matrix!, assemble_vector!
 import Gridap.Algebra: NonlinearOperator
 import Gridap.Helpers: first_and_tail
 
@@ -56,6 +58,8 @@ export KernelFunctional
 export KernelState, KernelUpdater, update_states!
 # Gridap's algebraic interface, which `using Gridap` does not export: what a linear problem needs with a `KernelOperator`
 export residual!, jacobian!, allocate_residual, allocate_jacobian
+# linear problems: the affine operator and Gridap's assembly functions it adds methods to (the same functions as Gridap's)
+export AffineKernelOperator, allocate_matrix_and_vector, assemble_matrix_and_vector!, assemble_matrix!, assemble_vector!
 
 # Not exported, but part of the API (stable names): diagnostics, and the hooks of the matrix-free solver used by HyperFEM
 public work_summary, counters, reset_counters!, read_env_settings!, same_pattern, forms
@@ -85,6 +89,7 @@ include("pmultigrid.jl")
 include("functionals.jl")
 include("states.jl")
 include("complex.jl")
+include("affine.jl")
 include("verify.jl")
 include("introspection.jl")
 

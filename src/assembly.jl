@@ -1746,7 +1746,7 @@ end
 
 function run_cells!(kind::Val, b, A, op::KernelOperator, g::AbstractGroup, x, dvals)
     if kind === Val(:jac) && is_uniform(g) && UNIFORM_CELLS[] && !op.signed
-        return uniform_jacobian!(A, op, g, x, dvals)
+        return uniform_jacobian!(A, op, g, x, dvals, b)   # b: `nothing`, or the Dirichlet lift (`DirichletLift`, affine.jl)
     end
     auxd = aux_data(op, g)
     ndl = g isa Group ? group_region(op, g).ndl : op.regions[g.skel.pair[1]].ndl   # a skeleton group: its plus region
@@ -1772,9 +1772,11 @@ end
 """
 Jacobian of a uniform group (`is_uniform`) into the nonzeros `nzv`: the element matrix of each geometry class,
 computed on its representative cell with the usual element kernels at every assembly (so it follows `update`),
-is added at the precomputed positions of every cell, in their natural order on the calling task.
+is added at the precomputed positions of every cell, in their natural order on the calling task. With a Dirichlet
+lift (`lift::DirichletLift`, affine.jl) the class matrix of each cell with Dirichlet trial dofs is also applied to
+its Dirichlet values (`lift_uniform!`), on the same task; `lift = nothing` (`jacobian!`) does nothing more.
 """
-function uniform_jacobian!(nzv, op::KernelOperator, g::Group, x, dvals)
+function uniform_jacobian!(nzv, op::KernelOperator, g::Group, x, dvals, lift=nothing)
     auxd = aux_data(op, g)
     buf = task_buffers(g, Val(:jac), op, 1)
     reg = group_region(op, g)
@@ -1796,6 +1798,7 @@ function uniform_jacobian!(nzv, op::KernelOperator, g::Group, x, dvals)
     # was measured to slow down the next threaded residual on macOS in some runs (Mac M5 Max, Julia 1.13, 3D Q2
     # 24³, 4 threads: 8.1–8.9 → 11.4–12.5 ms; not reproduced in others), so it is kept on one task
     scatter_uniform!(nzv, op.pattern.nzpos[g.region], g, ndl^2)
+    lift_uniform!(lift, op, g, dvals)
     nothing
 end
 
@@ -1877,6 +1880,7 @@ function cells!(::Val{K}, b, A, op::KernelOperator, g::Group{NSV,NSU,PF,TT,AUX,S
             end
             signed && apply_signs!(KeT, sg, ndl)
             if K === :jac
+                lift_cell!(b, KeT, fields, dvals, sc, g.region)   # b: `nothing` (`jacobian!`) or a `DirichletLift`
                 scatter_jacobian!(nzv, nzpos, KeT, ndl, sc)
             else                                   # :blocks — nodal block diagonal (preconditioners.jl)
                 scatter_blocks!(A, KeT, sc)

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **`AffineKernelOperator(a, l, U, V)`: linear problems as Gridap's `AffineFEOperator`.** `assemble_matrix_and_vector!(A, b, op)`
+  assembles `A = K` of `a(du, v)` and `b = l − K_fD u_D` in one pass: the Dirichlet lift is computed with the element
+  matrices of the Jacobian, on the cells with Dirichlet trial dofs, before they are scattered (also with one matrix per
+  cell shape, complex spaces, linear maps and factorised Jacobians, fields on different subdomains). It is bilinear in
+  `u_D`: on complex spaces a `'` on the trial function (`∇(du)'`) no longer conjugates the Dirichlet values, which
+  `b = −r(0)` of a `KernelOperator` of `a − l` did. Also `allocate_matrix_and_vector(op)`, `assemble_matrix!(A, op)`,
+  `assemble_vector!(b, op)` (the load only, as Gridap's `assemble_vector`), `update(op, a, l)` (fast path) and
+  `l = nothing`. Zero allocations per assembly with one thread. Not yet: skeleton and interface integrals in `a`, parts
+  assembled by Gridap, H(div) fields, matrix-free (clear errors). On real problems `b` differs from `−r(0)` by
+  rounding only (~1e-16 relative). `jacobian!` and `residual!` are unchanged.
+
 ## 0.3.0
 
 Complex-valued spaces (assembly, skeletons, interfaces, `KernelFunctional`, `update_states!`), fields on different

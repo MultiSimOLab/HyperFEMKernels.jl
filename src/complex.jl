@@ -446,9 +446,12 @@ function cells!(::Val{K}, b, A, op::KernelOperator, g::Group, x, dvals, auxd, ce
             sc = g.cellmap[cell]
             gather_split!(buf, fields, x, dvals, sc)
             if element_jacobian_cplx!(buf, g, auxd, cell)
+                lift_cell!(b, InterleavedEntries(buf.K2), fields, dvals, sc, g.region)   # b: `nothing` or a `DirichletLift`
                 scatter_jacobian_il!(A, nzpos, buf.K2, ndl, sc)
             else
-                scatter_jacobian!(A, nzpos, join_parts!(buf.Kc, buf.Kr, buf.Ki), ndl, sc)
+                Kc = join_parts!(buf.Kc, buf.Kr, buf.Ki)
+                lift_cell!(b, Kc, fields, dvals, sc, g.region)
+                scatter_jacobian!(A, nzpos, Kc, ndl, sc)
             end
         end
     end
@@ -459,9 +462,10 @@ const SplitGroup = Group{<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<:Any,<
 
 """
 Uniform Jacobian group on complex spaces: the element matrix of each class by parts, stored in `g.Ke` (real parts in
-the first columns, imaginary parts in the next ones), and the complex sum at the positions of every cell.
+the first columns, imaginary parts in the next ones), and the complex sum at the positions of every cell; with a
+Dirichlet lift, the complex class matrix applied to the Dirichlet values of the cells that have them (`lift_uniform!`).
 """
-function uniform_jacobian!(nzv, op::KernelOperator, g::SplitGroup, x, dvals)
+function uniform_jacobian!(nzv, op::KernelOperator, g::SplitGroup, x, dvals, lift=nothing)
     auxd = aux_data(op, g)
     buf = task_buffers(g, Val(:jac), op, 1)
     reg = group_region(op, g)
@@ -490,6 +494,7 @@ function uniform_jacobian!(nzv, op::KernelOperator, g::SplitGroup, x, dvals)
             p > 0 && (nzv[p] += complex(Ke[e, k], Ke[e, nc+k]))
         end
     end
+    lift_uniform!(lift, op, g, dvals)
     nothing
 end
 

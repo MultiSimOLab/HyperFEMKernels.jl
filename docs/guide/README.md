@@ -212,18 +212,32 @@ allocations(op, x)                        # [(kind = :residual, group = 1, bytes
 
 ### A linear problem
 
-`residual!`, `jacobian!`, `allocate_residual` and `allocate_jacobian` (Gridap's algebraic interface, which
-`using Gridap` does not export) are exported by HyperFEMKernels. For `a(u, v) = l(v)`:
+For `a(u, v) = l(v)`, `AffineKernelOperator` gives the matrix and the vector of Gridap's `AffineFEOperator`, with the
+same assembly functions:
 
 ```julia
-op = KernelOperator((u, v) -> a(u, v) - l(v), (u, du, v) -> a(du, v), U, V)
-x0 = zero_initial_guess(op)               # zeros of the right type; the Dirichlet values enter through U
-b = allocate_residual(op, x0); A = allocate_jacobian(op, x0)
-residual!(b, op, x0); jacobian!(A, op, x0)
-uh = FEFunction(U, A \ (-b))
+a(u, v) = ∫(∇(v) ⋅ ∇(u))dΩ
+l(v) = ∫(f * v)dΩ + ∫(g * v)dΓ
+op = AffineKernelOperator(a, l, U, V)
+A, b = allocate_matrix_and_vector(op)
+assemble_matrix_and_vector!(A, b, op)     # A = K, b = l − K_fD u_D (u_D: the Dirichlet values of U, read now)
+uh = FEFunction(U, A \ b)
 ```
 
-With HyperFEM, `StaticLinearModel(l, a, U, V, bc; backend = :compiled)` does the same.
+The vector is assembled in the same pass as the matrix: on the cells with Dirichlet dofs, the element matrix already
+computed for `A` is applied to the Dirichlet values (the lift), at the cost of a product per such cell. The lift is
+bilinear, as in Gridap: on complex-valued spaces a `'` on the trial function (`∇(u)'`) does not conjugate the
+Dirichlet values. `assemble_matrix!(A, op)` assembles only `K`, `assemble_vector!(b, op)` only the load `l` (no lift,
+as Gridap's `assemble_vector`), and `l = nothing` gives `b = −K_fD u_D`. New Dirichlet values written into `U`
+(`TrialFESpace!`) are used by the next assembly; new coefficients, loads or frequencies of the same structure go
+through `op = update(op, a, l)` (fast path, the matrices allocated before are reused). Not yet with
+`AffineKernelOperator`: skeleton and interface integrals in `a` (they may be in `l`), parts of the form assembled by
+Gridap, H(div) fields and a matrix-free Jacobian (clear errors): for those, a `KernelOperator` of `a − l` with
+`b = −r(0)` (`residual!` at `zero_initial_guess(op)`), which on complex spaces conjugates the Dirichlet values under a
+`'` on the unknown, as Gridap's `FEOperator` does.
+
+With HyperFEM, `StaticLinearModel(l, a, U, V, bc; backend = :compiled)` assembles the linear system with the
+compiled backend.
 
 ### Multi-field problems
 
