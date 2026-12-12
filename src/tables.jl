@@ -296,6 +296,10 @@ function dof_derivatives(fields, x, cols, comps, dc)
     pick_components(g, cols, comps, dc), pick_components(h, cols, comps, dc * dc)
 end
 
+# This method relies on Gridap internals that are not exported: the `values` and `fields` of a
+# `LinearCombinationFieldVector` and the summation order of `LinearCombinationMap` (read in Gridap 0.20.12; compat
+# stays "0.20"). A renamed field is a clear error; a different summation order changes the tables at round-off
+# only, and the bit-identity testset of test/test_tables.jl fails.
 function node_derivatives(fields::LinearCombinationFieldVector{<:Matrix{Float64}}, x, cols, comps, dc)
     pre = fields.fields
     g = evaluate(Broadcasting(∇)(pre), x)
@@ -338,6 +342,10 @@ combine_components(a::AbstractMatrix, C::Matrix{Float64}, cols, comps, m::Int) =
 function combine_components(a::AbstractMatrix{V}, C::Matrix{Float64}, cols, comps, ::Val{m}) where {V,m}
     np, nk = size(a)
     L = length(V)                                         # entries of a derivative (`float_entries`)
+    nc = L ÷ m                                            # components (the loop below reads entries off + 1 : off + m)
+    (L == m * nc && size(C, 1) == nk && length(comps) == length(cols) && all(c -> 1 <= c <= nc, comps) &&
+     all(j -> 1 <= j <= size(C, 2), cols)) ||
+        throw(ArgumentError("combine_components: derivatives of $L entries, $m per component; components $comps, columns $cols"))
     ar = reinterpret(Float64, vec(a))
     A = Vector{Float64}(undef, L * nk * np)               # A[e + L(k - 1) + L nk (q - 1)] = a[q, k].data[e]
     @inbounds for q in 1:np, k in 1:nk, e in 1:L
