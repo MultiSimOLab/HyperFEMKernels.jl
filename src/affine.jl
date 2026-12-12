@@ -109,12 +109,14 @@ end
 @inline class_entries(g::SplitGroup, k, nc, ndl) = SplitClassEntries(g.Ke, k, nc, ndl)
 
 """
-    AffineKernelOperator(a, l, U, V; nthreads = Threads.nthreads(), linear_maps = true, cache_aux = false)
+    AffineKernelOperator(a, l, U, V; nthreads = Threads.nthreads(), linear_maps = true, cache_aux = false,
+                         jacobian = :assembled)
 
 Compiled operator of the linear problem `a(u, v) = l(v)`, with Gridap's names and semantics (`AffineFEOperator`):
 `allocate_matrix_and_vector(op)` returns `(A, b)`, and `assemble_matrix_and_vector!(A, b, op)` assembles the matrix
 `A = K` of `a(du, v)` and the vector `b = l − K_fD u_D`, with the Dirichlet values `u_D` read from `U` at the call
-(change them in place, e.g. with `TrialFESpace!`, and assemble again). The lift is linear in `u_D`: nothing is
+(write new values into `U` in place with `Gridap.FESpaces.TrialFESpace!(U, g)`, not exported by Gridap, and assemble
+again). The lift is linear in `u_D`: nothing is
 conjugated on complex spaces, also with a `'` on the trial function (`∇(du)'`). `l = nothing`: no load,
 `b = −K_fD u_D`. `assemble_matrix!(A, op)` assembles `K` only and `assemble_vector!(b, op)` the load `l` only (no
 lift, as Gridap's `assemble_vector`). `update(op, a, l)`: new forms of the same structure take the fast path of
@@ -125,7 +127,12 @@ their element matrix already computed for `A`. A repeated `assemble_matrix_and_v
 nothing when the auxiliary data is evaluated by the engine.
 
 Not available yet (clear errors): skeleton and interface integrals in `a` (they may be in `l`), parts of `a` or `l`
-assembled by Gridap (hybrid fallback, unsupported spaces), H(div) fields and `jacobian = :matrixfree`.
+assembled by Gridap (hybrid fallback, unsupported spaces), H(div) fields and `jacobian = :matrixfree` (the keyword only
+gives that error).
+
+Not reentrant, as `KernelOperator`: the same operator, or two operators derived from it by `update` (they share the
+element buffers and the lift), must not be assembled from two tasks at the same time (each assembly is threaded
+internally).
 
 The compiled `KernelOperator` (residual `l`, Jacobian `a`) is the field `op.op`; `sparsity_pattern(op)`,
 `HyperFEMKernels.work_summary(op)`, `HyperFEMKernels.same_pattern(op, previous)` and `HyperFEMKernels.forms(op)`
@@ -190,12 +197,16 @@ Algebra.allocate_matrix_and_vector(op::AffineKernelOperator) = (allocate_jacobia
 """
 function FESpaces.assemble_matrix_and_vector!(A::SparseMatrixCSC, b::AbstractVector, op::AffineKernelOperator)
     kop, x = op.op, op.x0
-    residual!(b, kop, x)                                   # the load l (zero without one)
+    check_assembly_types(kop, b, x)
     build_pattern!(kop)
     check_matrix(A, kop.pattern)
     check_assembly_types(kop, A, x)
+    dvals = refresh_dirichlet_values!(kop)                 # once, for the load and the lift
+    fill!(b, 0.0)
+    for g in kop.rgroups                                   # the load l (zero without one): `residual!` without a fallback,
+        run_cells!(Val(:res), b, nothing, kop, g, x, dvals)   # which `check_affine` refuses
+    end
     fill!(nonzeros(A), 0.0)
-    dvals = refresh_dirichlet_values!(kop)
     lift = lift_for(op, b)
     for g in kop.jgroups
         run_cells!(Val(:jac), lift, nonzeros(A), kop, g, x, dvals)

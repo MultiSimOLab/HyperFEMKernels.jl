@@ -229,7 +229,7 @@ computed for `A` is applied to the Dirichlet values (the lift), at the cost of a
 bilinear, as in Gridap: on complex-valued spaces a `'` on the trial function (`∇(u)'`) does not conjugate the
 Dirichlet values. `assemble_matrix!(A, op)` assembles only `K`, `assemble_vector!(b, op)` only the load `l` (no lift,
 as Gridap's `assemble_vector`), and `l = nothing` gives `b = −K_fD u_D`. New Dirichlet values written into `U`
-(`TrialFESpace!`) are used by the next assembly; new coefficients, loads or frequencies of the same structure go
+(`Gridap.FESpaces.TrialFESpace!(U, g)`, which Gridap does not export) are used by the next assembly; new coefficients, loads or frequencies of the same structure go
 through `op = update(op, a, l)` (fast path, the matrices allocated before are reused). Not yet with
 `AffineKernelOperator`: skeleton and interface integrals in `a` (they may be in `l`), parts of the form assembled by
 Gridap, H(div) fields and a matrix-free Jacobian (clear errors): for those, a `KernelOperator` of `a − l` with
