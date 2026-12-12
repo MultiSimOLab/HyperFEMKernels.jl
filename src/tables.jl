@@ -234,8 +234,6 @@ function FieldTable(space::SingleFieldFESpace, xq::AbstractVector, D::Int)
     probe_pts = [Point(ntuple(i -> 0.1 + 0.07 * (k + i) % 0.6, dc)) for k in 1:7]
     pts = vcat(collect(xq), probe_pts)
     vals = evaluate(fields, pts)
-    grads = evaluate(Broadcasting(∇)(fields), pts)
-    hess = evaluate(Broadcasting(∇∇)(fields), pts)
     nd = size(vals, 2)
     T = eltype(vals)
     nc = ncomps(T)
@@ -249,10 +247,6 @@ function FieldTable(space::SingleFieldFESpace, xq::AbstractVector, D::Int)
         end
     end
     scalar(q, j) = nc == 1 ? vals[q, j] : vals[q, j][comp[j]]
-    # derivatives of component c by linear (column-major) index: [J, c] of a vector field's gradient is
-    # also [J, i, k] of a tensor field's (c = i + n₁(k - 1)), and likewise for the Hessian
-    sgrad(q, j) = VectorValue{D,Float64}(ntuple(J -> J > dc ? 0.0 : grads[q, j].data[J+dc*(comp[j]-1)], D))
-    shess(q, j, a, b) = (a > dc || b > dc) ? 0.0 : Float64(hess[q, j].data[a+dc*(b-1)+dc*dc*(comp[j]-1)])
     keyof(j) = [scalar(q, j) for q in axes(vals, 1)]
     reps = Vector{Float64}[]          # one representative key per node (approximate matching:
     node = zeros(Int, nd)             # Gridap evaluates each component with its own round-off)
@@ -271,13 +265,132 @@ function FieldTable(space::SingleFieldFESpace, xq::AbstractVector, D::Int)
         first_dof[node[j]] == 0 && (first_dof[node[j]] = j)
     end
     N = [scalar(q, first_dof[n]) for q in 1:np, n in 1:nn]
-    dN = VectorValue{D,Float64}[sgrad(q, first_dof[n]) for q in 1:np, n in 1:nn]
+    # derivatives of the scalar function of each node only, not of every (vector) dof
+    dS, ddS = node_derivatives(fields, pts[1:np], first_dof, comp[first_dof], dc)
+    dN, dNt, ddNt = derivative_tables(Val(D), dS, ddS, dc)
     Nt = permutedims(N)
-    dNt = [dN[q, n][K] for n in 1:nn, K in 1:D, q in 1:np]
-    pairs = hess_pairs(D)
-    ddNt = [shess(q, first_dof[n], pairs[p]...) for n in 1:nn, p in 1:nhess(D), q in 1:np]
     contig = all(c -> ldof[:, c] == ldof[1, c] .+ (0:nn-1), 1:nc)
     FieldTable{D,T,nn,nc,contig}(nn, nc, N, dN, ldof, Nt, dNt, ddNt)
+end
+
+"""
+    node_derivatives(fields, x, cols, comps, dc) -> (dS, ddS)
+
+Reference gradient `dS[J, q, n]` and Hessian `ddS[a + dc(b - 1), q, n]` of component `comps[n]` of the basis
+function `cols[n]` (the scalar function of node `n`) at the points `x`. Derivatives of component `c` by linear
+(column-major) index: `[J, c]` of a vector field's gradient is also `[J, i, k]` of a tensor field's
+(`c = i + n₁(k - 1)`), and likewise for the Hessian.
+
+Gridap's nodal bases are a change of basis `C` of a polynomial basis `p`: `φ_j = Σ_k C[k, j] p_k`. Evaluating
+`∇φ_j` for every dof costs `nd²` products of derivatives of `nc` components each (it grows as `nc³`) and the
+tables keep one component of one dof per node. Here the derivatives of `p` are evaluated once and only the entries
+kept are combined, with the same terms in the same order as Gridap (`LinearCombinationMap`): the tables are
+bit-identical to the derivatives of the whole basis. Any other basis takes the derivatives of every dof.
+"""
+node_derivatives(fields, x, cols, comps, dc) = dof_derivatives(fields, x, cols, comps, dc)
+
+"`node_derivatives` of any basis: the derivatives of every dof, then the entries kept."
+function dof_derivatives(fields, x, cols, comps, dc)
+    g = evaluate(Broadcasting(∇)(fields), x)
+    h = evaluate(Broadcasting(∇∇)(fields), x)
+    pick_components(g, cols, comps, dc), pick_components(h, cols, comps, dc * dc)
+end
+
+function node_derivatives(fields::LinearCombinationFieldVector{<:Matrix{Float64}}, x, cols, comps, dc)
+    pre = fields.fields
+    g = evaluate(Broadcasting(∇)(pre), x)
+    h = evaluate(Broadcasting(∇∇)(pre), x)
+    (float_entries(g) && float_entries(h)) || return dof_derivatives(fields, x, cols, comps, dc)
+    combine_components(g, fields.values, cols, comps, dc), combine_components(h, fields.values, cols, comps, dc * dc)
+end
+
+"Whether a matrix of derivatives can be read as its `Float64` entries (an isbits `MultiValue` stored densely)."
+float_entries(::AbstractMatrix{V}) where {V} =
+    V <: MultiValue && isbitstype(V) && eltype(V) == Float64 && sizeof(V) == sizeof(Float64) * length(V)
+
+"Entries `m(c - 1) + 1 : mc` of `a[q, cols[n]]` (component `c = comps[n]`) as `S[:, q, n]`."
+function pick_components(a::AbstractMatrix, cols, comps, m::Int)
+    np = size(a, 1)
+    S = zeros(m, np, length(cols))
+    for (n, j) in enumerate(cols), q in 1:np
+        d = a[q, j].data
+        off = m * (comps[n] - 1)
+        for e in 1:m
+            S[e, q, n] = Float64(d[e+off])
+        end
+    end
+    S
+end
+
+"""
+Entries `m(c - 1) + 1 : mc` (component `c = comps[n]`) of `Σ_k C[k, j] a[q, k]`, `j = cols[n]`, as `S[:, q, n]`.
+Each entry is accumulated as Gridap does (`r = 0; r += a[q, k] * C[k, j]` for `k = 1, 2, …`): the terms with
+`C[k, j] == 0` add `±0.0` to a sum that starts at `+0.0`, which never changes it (the sum cannot become `-0.0`), so
+skipping them gives the same bits.
+"""
+combine_components(a::AbstractMatrix, C::Matrix{Float64}, cols, comps, m::Int) =
+    combine_components(a, C, cols, comps, Val(m))
+
+"`r[e] + A[b + e] * c` for every `e` (product, then sum: as Gridap's `r += outer(a, c)`)."
+@inline add_scaled(r::NTuple{m,Float64}, A::Vector{Float64}, b::Int, c::Float64) where {m} =
+    ntuple(e -> @inbounds(r[e] + A[b+e] * c), Val(m))
+
+function combine_components(a::AbstractMatrix{V}, C::Matrix{Float64}, cols, comps, ::Val{m}) where {V,m}
+    np, nk = size(a)
+    L = length(V)                                         # entries of a derivative (`float_entries`)
+    ar = reinterpret(Float64, vec(a))
+    A = Vector{Float64}(undef, L * nk * np)               # A[e + L(k - 1) + L nk (q - 1)] = a[q, k].data[e]
+    @inbounds for q in 1:np, k in 1:nk, e in 1:L
+        A[e+L*(k-1)+L*nk*(q-1)] = ar[e+L*(q-1)+L*np*(k-1)]
+    end
+    S = zeros(m, np, length(cols))
+    ks = Vector{Int}(undef, nk)
+    cs = Vector{Float64}(undef, nk)
+    @inbounds for (n, j) in enumerate(cols)
+        nz = 0
+        for k in 1:nk
+            c = C[k, j]
+            c == 0 && continue
+            nz += 1
+            ks[nz] = k
+            cs[nz] = c
+        end
+        off = m * (comps[n] - 1)
+        for q in 1:np
+            base = off + L * nk * (q - 1)
+            r = ntuple(_ -> 0.0, Val(m))
+            for i in 1:nz
+                b = base + L * (ks[i] - 1)
+                c = cs[i]
+                r = add_scaled(r, A, b, c)
+            end
+            for e in 1:m
+                S[e, q, n] = r[e]
+            end
+        end
+    end
+    S
+end
+
+"Reference gradients `dN` (np × nn), `dNt` (nn × D × np) and unique Hessian entries `ddNt` (nn × nhess(D) × np),
+zero-padded to `D` on a manifold (`dc < D`)."
+function derivative_tables(::Val{D}, dS::Array{Float64,3}, ddS::Array{Float64,3}, dc::Int) where {D}
+    np, nn = size(dS, 2), size(dS, 3)
+    dN = Matrix{VectorValue{D,Float64}}(undef, np, nn)
+    dNt = zeros(nn, D, np)
+    pairs = hess_pairs(D)
+    ddNt = zeros(nn, nhess(D), np)
+    for q in 1:np, n in 1:nn
+        dN[q, n] = VectorValue{D,Float64}(ntuple(J -> J > dc ? 0.0 : dS[J, q, n], Val(D)))
+        for K in 1:dc
+            dNt[n, K, q] = dS[K, q, n]
+        end
+        for p in 1:nhess(D)
+            a, b = pairs[p]
+            (a > dc || b > dc) || (ddNt[n, p, q] = ddS[a+dc*(b-1), q, n])
+        end
+    end
+    dN, dNt, ddNt
 end
 
 ndofs(t::AbstractFieldTable) = t.nn * t.nc
