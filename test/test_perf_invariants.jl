@@ -65,7 +65,7 @@ end
         try
             for uniform in (true, false)
                 HK.UNIFORM_CELLS[] = uniform
-                assemble_matrix_and_vector!(A, b, op)
+                @inferred assemble_matrix_and_vector!(A, b, op)
                 @test (@allocated assemble_matrix_and_vector!(A, b, op)) == 0
             end
         finally

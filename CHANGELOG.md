@@ -11,7 +11,7 @@
   `assemble_vector!(b, op)` (the load only, as Gridap's `assemble_vector`), `update(op, a, l)` (fast path) and
   `l = nothing`. Zero allocations per assembly with one thread. Not yet: skeleton and interface integrals in `a`, parts
   assembled by Gridap, H(div) fields, matrix-free (clear errors). On real problems `b` differs from `−r(0)` by
-  rounding only (~1e-16 relative). `jacobian!` and `residual!` are unchanged.
+  round-off only (~1e-15 relative). `jacobian!` and `residual!` are unchanged.
 
 ## 0.3.0
 
