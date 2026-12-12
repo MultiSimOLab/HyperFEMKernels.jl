@@ -59,13 +59,23 @@ end
     Γ = BoundaryTriangulation(Triangulation(model, [1]), tags="interior")
     xs = collect(Gridap.ReferenceFEs.get_coordinates(Gridap.ReferenceFEs.Quadrature(SEGMENT, 4)))
     push!(cases, (FESpace(Γ, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2)), xs, 2))
+    # serendipity (a denser change of basis), and points on a face of the cell as boundary and skeleton tables see
+    # them (coordinates exactly 1)
+    push!(cases, (FESpace(m2, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2; space=:S)), quad(m2, 2), 2))
+    xf = [Point(1.0, p[1], p[2]) for p in Gridap.ReferenceFEs.get_coordinates(Gridap.ReferenceFEs.Quadrature(QUAD, 4))]
+    push!(cases, (FESpace(m3, ReferenceFE(lagrangian, V3, 2)), xf, 3))
     for (V, xq, D) in cases
         t = HK.FieldTable(V, xq, D)
         fields = HK.uniform_value(get_data(get_fe_basis(V)), "basis")
-        @test fields isa Gridap.Fields.LinearCombinationFieldVector
         dc = length(first(xq))
         cols = [minimum(t.ldof[n, :]) for n in 1:t.nn]            # the dof of each node the table reads
         comps = [findfirst(==(j), t.ldof[n, :]) for (n, j) in enumerate(cols)]
+        # the fast path is taken (else both sides below are the same evaluation and the comparison is empty):
+        # the specialised method is dispatched and the derivatives of the polynomial basis are read as Float64 entries
+        @test which(HK.node_derivatives, typeof.((fields, xq, cols, comps, dc))) !==
+              which(HK.node_derivatives, Tuple{Any,Any,Any,Any,Any})
+        @test HK.float_entries(evaluate(Broadcasting(∇)(fields.fields), xq)) &&
+              HK.float_entries(evaluate(Broadcasting(∇∇)(fields.fields), xq))
         dS, ddS = HK.node_derivatives(fields, xq, cols, comps, dc)
         gS, gdS = HK.dof_derivatives(fields, xq, cols, comps, dc)
         @test isequal(dS, gS) && isequal(ddS, gdS)
@@ -87,6 +97,37 @@ end
         end
         @test ok
     end
+end
+
+@testset "field table derivatives: other bases take Gridap's evaluation of every dof" begin
+    m3 = CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (1, 1, 1))
+    V = FESpace(m3, ReferenceFE(lagrangian, VectorValue{3,Float64}, 2))
+    xq = collect(Gridap.ReferenceFEs.get_coordinates(Gridap.ReferenceFEs.Quadrature(HEX, 4)))
+    t = HK.FieldTable(V, xq, 3)
+    fields = HK.uniform_value(get_data(get_fe_basis(V)), "basis")
+    cols = [minimum(t.ldof[n, :]) for n in 1:t.nn]
+    comps = [findfirst(==(j), t.ldof[n, :]) for (n, j) in enumerate(cols)]
+    generic = which(HK.node_derivatives, Tuple{Any,Any,Any,Any,Any})
+    C = fields.values
+    dS0, ddS0 = HK.node_derivatives(fields, xq, cols, comps, 3)
+    for f in (Gridap.Fields.linear_combination(Float32.(C), fields.fields),
+              Gridap.Fields.linear_combination(view(C, :, :), fields.fields))
+        @test which(HK.node_derivatives, typeof.((f, xq, cols, comps, 3))) === generic
+        dS, ddS = HK.node_derivatives(f, xq, cols, comps, 3)
+        # Gridap's derivatives of every dof (the evaluation of main), then the entry of each node
+        g = evaluate(Broadcasting(∇)(f), xq)
+        h = evaluate(Broadcasting(∇∇)(f), xq)
+        @test isequal(dS, [Float64(g[q, cols[n]].data[e+3(comps[n]-1)]) for e in 1:3, q in axes(g, 1), n in eachindex(cols)])
+        @test isequal(ddS, [Float64(h[q, cols[n]].data[e+9(comps[n]-1)]) for e in 1:9, q in axes(h, 1), n in eachindex(cols)])
+        f.values isa SubArray && @test(isequal(dS, dS0) && isequal(ddS, ddS0))   # same coefficients
+    end
+    # derivatives not stored as Float64 entries make the fast method fall back as well
+    @test !HK.float_entries(fill(VectorValue{3,Float32}(1, 2, 3), 2, 2))
+    @test HK.float_entries(fill(VectorValue(1.0, 2.0, 3.0), 2, 2))
+    # the argument check of `combine_components`
+    g = evaluate(Broadcasting(∇)(fields.fields), xq)
+    @test_throws ArgumentError HK.combine_components(g, C, cols, fill(4, length(cols)), 3)
+    @test_throws ArgumentError HK.combine_components(g, C, cols, comps, 2)
 end
 
 @testset "contiguity of component dofs (Gridap Lagrangian spaces)" begin
