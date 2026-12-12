@@ -387,8 +387,50 @@ function group_subdomains()
     end
 end
 
+# --- linear systems (`AffineKernelOperator`): K and b = l − K_fD u_D, against Gridap's affine assembly ----------------
+# A base without `AffineKernelOperator` assembles the same system with a `KernelOperator` of a − l (b = −r(0), equal up to
+# rounding for these forms, which have no `'` on a complex trial function); Gridap: `collect_cell_matrix_and_vector`
+# with the Dirichlet values (`zero(U)`) and `assemble_matrix_and_vector!`, what `AffineFEOperator` does.
+function affine_system_case!(id, a, l, U, V)
+    du, dv, uhd = get_trial_fe_basis(U), get_fe_basis(V), zero(U)
+    assem = SparseMatrixAssembler(U, V)
+    data = collect_cell_matrix_and_vector(U, V, a(du, dv), l(dv), uhd)
+    Ag, bg = allocate_matrix_and_vector(assem, data)
+    gridap() = assemble_matrix_and_vector!(Ag, bg, assem, collect_cell_matrix_and_vector(U, V, a(du, dv), l(dv), uhd))
+    if isdefined(HK, :AffineKernelOperator)
+        op = HK.AffineKernelOperator(a, l, U, V)
+        Ak, bk = allocate_matrix_and_vector(op)
+        kernel = () -> assemble_matrix_and_vector!(Ak, bk, op)
+    else
+        op = KernelOperator((u, v) -> a(u, v) - l(v), (u, du, v) -> a(du, v), U, V)
+        x0 = zero_initial_guess(op)
+        Ak, bk = allocate_jacobian(op, x0), allocate_residual(op, x0)
+        kernel = () -> (residual!(bk, op, x0); bk .*= -1; jacobian!(Ak, op, x0))
+    end
+    add!(id, :call, gridap, kernel; value=() -> nrm(bk), info=op_info(isdefined(HK, :AffineKernelOperator) ? op.op : op), exact=true)
+end
+function group_affine()
+    # real linear elasticity Q1 40³, non-zero Dirichlet values on two faces (the problem of the design measurements)
+    m = CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (40, 40, 40)); dΩ = Measure(Triangulation(m), 2)
+    V = TestFESpace(m, ReferenceFE(lagrangian, VectorValue{3,Float64}, 1); dirichlet_tags=["tag_25", "tag_26"])
+    U = TrialFESpace(V, [x -> VectorValue(0.01 * x[2], 0.02, 0.03 * x[3]), VectorValue(0.05, 0.0, -0.01)])
+    a(u, v) = ∫(2.0 * (∇(v)' ⊙ ∇(u)') + 3.0 * (tr(∇(u)) * tr(∇(v))))dΩ
+    l(v) = ∫(VectorValue(0.0, 0.0, -1.0) ⋅ v)dΩ
+    affine_system_case!("affine/elasticity_q1_40", a, l, U, V)
+    # complex harmonic Q2 3D (Helmholtz 16³), complex Dirichlet values on one face, a complex Robin term on the opposite one
+    mc = CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (16, 16, 16)); dΩc = Measure(Triangulation(mc), 4)
+    dΓc = Measure(BoundaryTriangulation(mc; tags="tag_26"), 4)
+    k = 12.0 * (1 - 0.02im)
+    Vc = TestFESpace(mc, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=["tag_25"], vector_type=Vector{ComplexF64})
+    Uc = TrialFESpace(Vc, x -> exp(-im * k * x[2]) * (1 + x[3]))
+    ac(p, q) = ∫(∇(q) ⋅ ∇(p) - k^2 * (q * p))dΩc + ∫((im * k) * (q * p))dΓc
+    lc(q) = ∫((1.0 + 0.5im) * q)dΩc
+    affine_system_case!("affine/harmonic_c_q2_16", ac, lc, Uc, Vc)
+end
+
 include(joinpath(@__DIR__, "groups.jl"))
 const GROUPS = [("sims", group_sims), ("em", group_em), ("visco", group_visco), ("forms", group_forms),
                 ("pattern", group_pattern), ("aorta_p1p1", group_aorta_p1p1), ("aorta_p2p1", group_aorta_p2p1),
-                ("hmre_vacuum_2d", group_hmre2d), ("complex", group_complex), ("subdomains", group_subdomains)]
+                ("hmre_vacuum_2d", group_hmre2d), ("complex", group_complex), ("subdomains", group_subdomains),
+                ("affine", group_affine)]
 @assert [g for (g, _) in GROUPS] == GROUP_NAMES

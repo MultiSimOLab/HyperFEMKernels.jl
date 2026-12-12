@@ -64,7 +64,10 @@ complex (residual, Jacobian); an integral across two of them with an FE function
 with the normal; the fluid–structure interfaces between regions, real and complex, and a complex `KernelFunctional` of the three fields
 with those interfaces; and a frequency sweep with those
 interfaces (`update` with another wavenumber and the Jacobian, against a new Gridap operator) (group `subdomains`; a
-base without regions assembles them with Gridap). Both
+base without regions assembles them with Gridap); linear systems with `AffineKernelOperator` (matrix and vector of
+`assemble_matrix_and_vector!` against Gridap's affine assembly): real elasticity Q1 40³ and complex Helmholtz Q2 16³ with
+complex Dirichlet and Robin data (group `affine`; a base without `AffineKernelOperator` assembles the same system
+with a `KernelOperator` of `a − l`, `b = −r(0)`). Both
 processes load the cases from the branch, so that they solve the same problems.
 
 ## How it measures
