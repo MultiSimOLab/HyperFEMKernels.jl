@@ -30,10 +30,12 @@ jobs:
               - '!**/*.md'
               - '!docs/**'
               - '!LICENSE'
-  # The engine tests run in four groups (HFK_TEST_GROUP, see test/runtests.jl) so that each job stays
+  # The engine tests run in five groups (HFK_TEST_GROUP, see test/runtests.jl) so that each job stays
   # well below the time limit: `test` the core files (up to test_update.jl), `test-extended` the files
-  # after them (solvers, spaces, states, Gridap equality…), `test-hdiv` the H(div) tests, `test-hessian`
-  # the second-derivative (∇∇) tests.
+  # after them up to test_block_pattern.jl (solvers, spaces, states, Gridap equality, block sparsity),
+  # `test-extended2` the files after that (factorised Jacobians, performance invariants, uniform groups,
+  # complex spaces, affine operators…), `test-hdiv` the H(div) tests, `test-hessian` the
+  # second-derivative (∇∇) tests.
   test:
     name: Julia ${{ matrix.version }} - ${{ matrix.os }}
     needs: changes
@@ -95,6 +97,41 @@ jobs:
         env:
           JULIA_NUM_THREADS: 2
           HFK_TEST_GROUP: extended
+      # coverage: julia-runtest collects it by default; uploaded from one combination only
+      - uses: julia-actions/julia-processcoverage@v1
+        if: matrix.version == '1' && matrix.os == 'ubuntu-latest'
+      - uses: codecov/codecov-action@v5
+        if: matrix.version == '1' && matrix.os == 'ubuntu-latest'
+        with:
+          files: lcov.info
+          use_oidc: true  # GitHub OIDC identity: no upload token needed
+          fail_ci_if_error: false
+  test-extended2:
+    name: Extended tests 2 - Julia ${{ matrix.version }} - ${{ matrix.os }}
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1.12', '1']
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ matrix.version }}
+      - uses: julia-actions/cache@v2
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+        env:
+          JULIA_NUM_THREADS: 2
+          HFK_TEST_GROUP: extended2
       # coverage: julia-runtest collects it by default; uploaded from one combination only
       - uses: julia-actions/julia-processcoverage@v1
         if: matrix.version == '1' && matrix.os == 'ubuntu-latest'
@@ -206,16 +243,16 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [changes, test, test-extended, test-hdiv, test-hessian, hyperfem]
+    needs: [changes, test, test-extended, test-extended2, test-hdiv, test-hessian, hyperfem]
     runs-on: ubuntu-latest
     steps:
       - name: Check results
         run: |
           echo "code changed: ${{ needs.changes.outputs.code }}"
-          echo "test: ${{ needs.test.result }}, test-extended: ${{ needs.test-extended.result }}, test-hdiv: ${{ needs.test-hdiv.result }}, test-hessian: ${{ needs.test-hessian.result }}, hyperfem: ${{ needs.hyperfem.result }}"
+          echo "test: ${{ needs.test.result }}, test-extended: ${{ needs.test-extended.result }}, test-extended2: ${{ needs.test-extended2.result }}, test-hdiv: ${{ needs.test-hdiv.result }}, test-hessian: ${{ needs.test-hessian.result }}, hyperfem: ${{ needs.hyperfem.result }}"
           [ "${{ needs.changes.result }}" = success ] || exit 1
           if [ "${{ needs.changes.outputs.code }}" = true ]; then
-            [ "${{ needs.test.result }}" = success ] && [ "${{ needs.test-extended.result }}" = success ] && [ "${{ needs.test-hdiv.result }}" = success ] && [ "${{ needs.test-hessian.result }}" = success ] && [ "${{ needs.hyperfem.result }}" = success ] || exit 1
+            [ "${{ needs.test.result }}" = success ] && [ "${{ needs.test-extended.result }}" = success ] && [ "${{ needs.test-extended2.result }}" = success ] && [ "${{ needs.test-hdiv.result }}" = success ] && [ "${{ needs.test-hessian.result }}" = success ] && [ "${{ needs.hyperfem.result }}" = success ] || exit 1
           else
-            [ "${{ needs.test.result }}" = skipped ] && [ "${{ needs.test-extended.result }}" = skipped ] && [ "${{ needs.test-hdiv.result }}" = skipped ] && [ "${{ needs.test-hessian.result }}" = skipped ] && [ "${{ needs.hyperfem.result }}" = skipped ] || exit 1
+            [ "${{ needs.test.result }}" = skipped ] && [ "${{ needs.test-extended.result }}" = skipped ] && [ "${{ needs.test-extended2.result }}" = skipped ] && [ "${{ needs.test-hdiv.result }}" = skipped ] && [ "${{ needs.test-hessian.result }}" = skipped ] && [ "${{ needs.hyperfem.result }}" = skipped ] || exit 1
           fi
