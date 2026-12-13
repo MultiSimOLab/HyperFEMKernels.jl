@@ -288,7 +288,7 @@ rebind_groups(groups::Vector{Any}, forms::Vector{Form}) = Any[rebind(g, terms_of
 "The groups rebound to new forms of the same structure, or `nothing` when the safety net asks for the full path (`check_map`)."
 function rebind_all(op, rforms, jforms)
     try
-        (rebind_groups(op.rgroups, rforms), rebind_groups(op.jgroups, jforms))
+        (rebind_groups(op.rgroups, rforms), jforms === nothing ? op.jgroups : rebind_groups(op.jgroups, jforms))
     catch err
         err isa StructureChanged || rethrow()
         debug_update() && println("HyperFEMKernels: update takes the full path: ", err.why)
@@ -904,7 +904,7 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     pattern = Sparsity(isempty(fb.jtrians) ? block_spec(jforms, jgroups, length(Us), regions) : nothing)
     op = KernelOperator(res, jac, U, V, fields, ndl, regions, rmap, rgroups, jgroups, pattern, colors, nthreads, cache_aux, linear_maps, fb, skel,
                         signed, jacobian, rsig, jsig, initial_dirichlet_values(U))
-    jacobian === :assembled && build_pattern!(op)
+    eager_pattern(op) && build_pattern!(op)
     op
 end
 
@@ -956,68 +956,7 @@ type and is rebound, and the new values are used at the next assembly; a functio
 With `cache_aux = true` the auxiliary buffers are shared and never refilled, so data read through
 them (FE functions, functions of x and other `CellField`s) keeps its first values.
 """
-function update(op::KernelOperator, res, jac)
-    if isempty(op.regions)           # assembled entirely by Gridap (`gridap_operator`): the pattern of the new forms
-        bump!(:update_full)
-        why = something(unsupported_spaces(field_spaces(op.U), field_spaces(op.V)), "unsupported spaces")
-        return gridap_operator(res, jac, op.U, op.V, why, op.fallback.assem, op.nthreads, op.cache_aux, op.linear_maps, op.jacobian)
-    end
-    D = num_point_dims(get_triangulation(field_spaces(op.U)[1]))
-    locs = Tuple(fl.loc for fl in op.fields)
-    prev = vcat(op.rgroups, op.jgroups)
-    lm = op.linear_maps
-    t0 = time()
-    rforms, rfb = capture(res, probes(op.U, :unknown), probes(op.V, :test))
-    jforms, jfb = capture(jac, probes(op.U, :unknown), probes(op.U, :trial), probes(op.V, :test))
-    check_form_models(rforms, field_spaces(op.U)); check_form_models(jforms, field_spaces(op.U))
-    rsig, jsig = signature(rforms, rfb), signature(jforms, jfb)
-    t1 = time()
-    rebound = rsig == op.rsig && jsig == op.jsig ? rebind_all(op, rforms, jforms) : nothing
-    if rebound !== nothing
-        rgroups, jgroups = rebound
-        warn_fallback("residual", rfb); warn_fallback("Jacobian", jfb)   # the same fallbacks as before (once per process)
-        debug_update() && println("HyperFEMKernels: update (fast path): capture $(round(1e3 * (t1 - t0), digits=1)) ms, rebind $(round(1e3 * (time() - t1), digits=1)) ms")
-        if check_rebind()
-            nrows = sum(num_free_dofs, field_spaces(op.V))
-            skel = SkeletonData[]
-            verify_rebind(rgroups, compile_groups(rforms, op.U, locs, D, op.colors, prev; linear_maps=lm, fallback=copy(rfb), skel,
-                                                  previous_skel=op.skel, fields=op.fields, nrows, ndl=op.ndl,
-                                                  regions=op.regions, rmap=op.rmap), "residual")
-            verify_rebind(jgroups, compile_groups(jforms, op.U, locs, D, op.colors, prev; linear_maps=lm, fallback=copy(jfb), skel,
-                                                  previous_skel=op.skel, fields=op.fields, nrows, ndl=op.ndl,
-                                                  regions=op.regions, rmap=op.rmap), "Jacobian")
-        end
-        bump!(:update_fast)
-        return KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, op.regions, op.rmap, rgroups, jgroups, op.pattern, op.colors, op.nthreads, op.cache_aux,
-                              op.linear_maps, op.fallback, op.skel, op.signed, op.jacobian, rsig, jsig, op.dvals)
-    end
-    bump!(:update_full)
-    check_value_types(field_spaces(op.U), field_spaces(op.V), rforms, jforms, op.jacobian, op.signed)
-    check_slots(rforms, jforms)
-    nrows = sum(num_free_dofs, field_spaces(op.V))
-    skel = SkeletonData[]
-    rgroups = compile_groups(rforms, op.U, locs, D, op.colors, prev; linear_maps=lm, fallback=rfb, skel, previous_skel=op.skel,
-                             fields=op.fields, nrows, ndl=op.ndl, regions=op.regions, rmap=op.rmap)
-    jgroups = compile_groups(jforms, op.U, locs, D, op.colors, prev; linear_maps=lm, fallback=jfb, skel, previous_skel=op.skel,
-                             fields=op.fields, nrows, ndl=op.ndl, regions=op.regions, rmap=op.rmap)
-    warn_fallback("residual", rfb); warn_fallback("Jacobian", jfb)
-    fb = Fallback(rfb, jfb, op.fallback.assem)
-    jskel, jskel0 = jacobian_skeletons(skel, jgroups), jacobian_skeletons(op.skel, op.jgroups)
-    same = length(fb.jtrians) == length(op.fallback.jtrians) && all(t -> any(s -> s === t, op.fallback.jtrians), fb.jtrians) &&
-           length(jskel) == length(jskel0) && all(s -> any(t -> t.trian === s.trian, jskel0), jskel)
-    # the pattern is kept when the new forms fit in it (a form that loses a block keeps the matrices the driver
-    # allocated); a form that adds a block or cells gets a new pattern
-    spec = isempty(fb.jtrians) ? block_spec(jforms, jgroups, length(field_spaces(op.U)), op.regions) : nothing
-    pattern = same && covers(op.pattern.spec, spec) ? op.pattern : Sparsity(spec)
-    newop = KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, op.regions, op.rmap, rgroups, jgroups, pattern, op.colors, op.nthreads, op.cache_aux,
-                           op.linear_maps, fb, skel, op.signed, op.jacobian, rsig, jsig, op.dvals)
-    op.jacobian === :assembled && build_pattern!(newop)
-    if debug_update()
-        why = rsig != op.rsig ? "residual: $(signature_diff(rsig, op.rsig))" : "Jacobian: $(signature_diff(jsig, op.jsig))"
-        println("HyperFEMKernels: update (full path; $why): capture $(round(1e3 * (t1 - t0), digits=1)) ms, compile $(round(1e3 * (time() - t1), digits=1)) ms")
-    end
-    newop
-end
+update(op::KernelOperator, res, jac) = update_forms(op, res, jac, false)
 
 """
     update_residual(op, res) -> KernelOperator
@@ -1027,36 +966,88 @@ the facet data of its skeletons are kept. The residual takes the fast path of `u
 structure of the previous one; otherwise only the residual groups are compiled again. Used by `update(op, l)` of
 `AffineKernelOperator` (a new load).
 """
-function update_residual(op::KernelOperator, res)
-    isempty(op.regions) && return update(op, res, op.jac)   # assembled entirely by Gridap
-    rforms, rfb = capture(res, probes(op.U, :unknown), probes(op.V, :test))
-    check_form_models(rforms, field_spaces(op.U))
-    rsig = signature(rforms, rfb)
-    rgroups = nothing
-    if rsig == op.rsig
-        try
-            rgroups = rebind_groups(op.rgroups, rforms)
-            bump!(:update_fast)
-        catch err
-            err isa StructureChanged || rethrow()
-        end
-    end
-    fb, skel = op.fallback, op.skel
-    if rgroups === nothing
+update_residual(op::KernelOperator, res) = update_forms(op, res, op.jac, true)
+
+"The operator of `update` (`keepjac = false`) or of `update_residual` (`keepjac = true`: `jac` is `op.jac`, not read again)."
+function update_forms(op::KernelOperator, res, jac, keepjac::Bool)
+    if isempty(op.regions)           # assembled entirely by Gridap (`gridap_operator`)
         bump!(:update_full)
-        check_value_types(field_spaces(op.U), field_spaces(op.V), rforms, Form[], op.jacobian, op.signed)
-        check_slots(rforms, Form[])
-        D = num_point_dims(get_triangulation(field_spaces(op.U)[1]))
-        skel = jacobian_skeletons(op.skel, op.jgroups)       # a new vector with the facet data (positions) of the Jacobian
-        rgroups = compile_groups(rforms, op.U, Tuple(fl.loc for fl in op.fields), D, op.colors, vcat(op.rgroups, op.jgroups);
-                                 linear_maps=op.linear_maps, fallback=rfb, skel, previous_skel=op.skel, fields=op.fields,
-                                 nrows=sum(num_free_dofs, field_spaces(op.V)), ndl=op.ndl, regions=op.regions, rmap=op.rmap)
-        fb = Fallback(Any[t for (t, _) in rfb], op.fallback.jtrians, op.fallback.assem, String[w for (_, w) in rfb], op.fallback.jwhy)
+        keepjac && return KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, op.regions, op.rmap, op.rgroups, op.jgroups, op.pattern,
+                                         op.colors, op.nthreads, op.cache_aux, op.linear_maps, op.fallback, op.skel, op.signed, op.jacobian,
+                                         op.rsig, op.jsig, op.dvals)   # the same Jacobian: its pattern is kept
+        why = something(unsupported_spaces(field_spaces(op.U), field_spaces(op.V)), "unsupported spaces")
+        return gridap_operator(res, jac, op.U, op.V, why, op.fallback.assem, op.nthreads, op.cache_aux, op.linear_maps, op.jacobian)
     end
+    D = num_point_dims(get_triangulation(field_spaces(op.U)[1]))
+    locs = Tuple(fl.loc for fl in op.fields)
+    prev = vcat(op.rgroups, op.jgroups)
+    lm = op.linear_maps
+    what = keepjac ? "update of the residual" : "update"
+    t0 = time()
+    rforms, rfb = capture(res, probes(op.U, :unknown), probes(op.V, :test))
+    jforms, jfb = keepjac ? (nothing, Tuple{Any,String}[]) : capture(jac, probes(op.U, :unknown), probes(op.U, :trial), probes(op.V, :test))
+    check_form_models(rforms, field_spaces(op.U)); keepjac || check_form_models(jforms, field_spaces(op.U))
+    rsig = signature(rforms, rfb)
+    jsig = keepjac ? op.jsig : signature(jforms, jfb)
+    t1 = time()
+    rebound = rsig == op.rsig && jsig == op.jsig ? rebind_all(op, rforms, jforms) : nothing
+    if rebound !== nothing
+        rgroups, jgroups = rebound
+        warn_fallback("residual", rfb); keepjac || warn_fallback("Jacobian", jfb)   # the same fallbacks as before (once per process)
+        debug_update() && println("HyperFEMKernels: $what (fast path): capture $(round(1e3 * (t1 - t0), digits=1)) ms, rebind $(round(1e3 * (time() - t1), digits=1)) ms")
+        if check_rebind()
+            nrows = sum(num_free_dofs, field_spaces(op.V))
+            for (groups, forms, fb, kind) in ((rgroups, rforms, rfb, "residual"), (jgroups, jforms, jfb, "Jacobian"))
+                forms === nothing && continue
+                verify_rebind(groups, compile_groups(forms, op.U, locs, D, op.colors, prev; linear_maps=lm, fallback=copy(fb),
+                                                     skel=SkeletonData[], previous_skel=op.skel, fields=op.fields, nrows, ndl=op.ndl,
+                                                     regions=op.regions, rmap=op.rmap), kind)
+            end
+        end
+        bump!(:update_fast)
+        return KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, op.regions, op.rmap, rgroups, jgroups, op.pattern, op.colors, op.nthreads, op.cache_aux,
+                              op.linear_maps, op.fallback, op.skel, op.signed, op.jacobian, rsig, jsig, op.dvals)
+    end
+    bump!(:update_full)
+    check_value_types(field_spaces(op.U), field_spaces(op.V), rforms, something(jforms, Form[]), op.jacobian, op.signed)
+    check_slots(rforms, something(jforms, Form[]))
+    nrows = sum(num_free_dofs, field_spaces(op.V))
+    # a kept Jacobian keeps the facet data (positions in its pattern) of its skeletons
+    skel = keepjac ? jacobian_skeletons(op.skel, op.jgroups) : SkeletonData[]
+    rgroups = compile_groups(rforms, op.U, locs, D, op.colors, prev; linear_maps=lm, fallback=rfb, skel, previous_skel=op.skel,
+                             fields=op.fields, nrows, ndl=op.ndl, regions=op.regions, rmap=op.rmap)
     warn_fallback("residual", rfb)
-    KernelOperator(res, op.jac, op.U, op.V, op.fields, op.ndl, op.regions, op.rmap, rgroups, op.jgroups, op.pattern, op.colors, op.nthreads,
-                   op.cache_aux, op.linear_maps, fb, skel, op.signed, op.jacobian, rsig, op.jsig, op.dvals)
+    if keepjac
+        jgroups, pattern = op.jgroups, op.pattern
+        fb = Fallback(Any[t for (t, _) in rfb], op.fallback.jtrians, op.fallback.assem, String[w for (_, w) in rfb], op.fallback.jwhy)
+    else
+        jgroups = compile_groups(jforms, op.U, locs, D, op.colors, prev; linear_maps=lm, fallback=jfb, skel, previous_skel=op.skel,
+                                 fields=op.fields, nrows, ndl=op.ndl, regions=op.regions, rmap=op.rmap)
+        warn_fallback("Jacobian", jfb)
+        fb = Fallback(rfb, jfb, op.fallback.assem)
+        jskel, jskel0 = jacobian_skeletons(skel, jgroups), jacobian_skeletons(op.skel, op.jgroups)
+        same = length(fb.jtrians) == length(op.fallback.jtrians) && all(t -> any(s -> s === t, op.fallback.jtrians), fb.jtrians) &&
+               length(jskel) == length(jskel0) && all(s -> any(t -> t.trian === s.trian, jskel0), jskel)
+        # the pattern is kept when the new forms fit in it (a form that loses a block keeps the matrices the driver
+        # allocated); a form that adds a block or cells gets a new pattern
+        spec = isempty(fb.jtrians) ? block_spec(jforms, jgroups, length(field_spaces(op.U)), op.regions) : nothing
+        pattern = same && covers(op.pattern.spec, spec) ? op.pattern : Sparsity(spec)
+    end
+    newop = KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, op.regions, op.rmap, rgroups, jgroups, pattern, op.colors, op.nthreads, op.cache_aux,
+                           op.linear_maps, fb, skel, op.signed, op.jacobian, rsig, jsig, op.dvals)
+    keepjac || (eager_pattern(newop) && build_pattern!(newop))
+    if debug_update()
+        why = rsig != op.rsig ? "residual: $(signature_diff(rsig, op.rsig))" : "Jacobian: $(signature_diff(jsig, op.jsig))"
+        println("HyperFEMKernels: $what (full path; $why): capture $(round(1e3 * (t1 - t0), digits=1)) ms, compile $(round(1e3 * (time() - t1), digits=1)) ms")
+    end
+    newop
 end
+
+"""
+Whether the sparsity pattern is built with the operator: an assembled Jacobian with something to assemble (a load-only
+operator, with no Jacobian groups and nothing assembled by Gridap, builds it only if a matrix is requested).
+"""
+eager_pattern(op::KernelOperator) = op.jacobian === :assembled && !(isempty(op.jgroups) && isempty(op.fallback.jtrians))
 
 # ---------------------------------------------------------------------------------------------
 # Sparsity pattern and nonzero positions

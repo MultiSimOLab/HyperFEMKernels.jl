@@ -78,6 +78,26 @@ end
     end
 end
 
+@testset "affine operators: no allocations with an interface between regions and with H(div) fields (1 thread)" begin
+    mi = CartesianDiscreteModel((0, 1, 0, 1), (6, 5))
+    Ω1 = Triangulation(mi, collect(1:12)); Ω2 = Triangulation(mi, collect(13:30))
+    dΩ1 = Measure(Ω1, 4); dΩ2 = Measure(Ω2, 4); dΓi = Measure(InterfaceTriangulation(Ω1, Ω2), 4)
+    V1 = TestFESpace(Ω1, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=[7]); V2 = TestFESpace(Ω2, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=[8])
+    Xi = MultiFieldFESpace([TrialFESpace(V1, x -> 1.0 + x[2]), TrialFESpace(V2, 2.0)]); Yi = MultiFieldFESpace([V1, V2])
+    ai((u, p), (v, q)) = ∫(∇(v) ⋅ ∇(u))dΩ1 + ∫(∇(q) ⋅ ∇(p))dΩ2 + ∫(v.⁺ * p.⁻ + 0.5 * (q.⁻ * u.⁺))dΓi
+    md = simplexify(CartesianDiscreteModel((0, 1, 0, 1), (4, 4))); dΩd = Measure(Triangulation(md), 4)
+    Vq = TestFESpace(md, ReferenceFE(raviart_thomas, Float64, 1); conformity=:Hdiv, dirichlet_tags=[5, 6])
+    Vp = TestFESpace(md, ReferenceFE(lagrangian, Float64, 1); conformity=:L2)
+    Xd = MultiFieldFESpace([TrialFESpace(Vq, x -> VectorValue(0.3 + x[1], 1.0)), TrialFESpace(Vp)]); Yd = MultiFieldFESpace([Vq, Vp])
+    ad((q, p), (v, w)) = ∫(1.7 * (v ⋅ q) - (∇ ⋅ v) * p + w * (∇ ⋅ q))dΩd
+    for (a, l, X, Y) in ((ai, ((v, q),) -> ∫(v)dΩ1 + ∫(q)dΩ2, Xi, Yi), (ad, ((v, w),) -> ∫(0.4 * w)dΩd, Xd, Yd))
+        op = AffineKernelOperator(a, l, X, Y; nthreads=1)
+        A, b = allocate_matrix_and_vector(op)
+        assemble_matrix_and_vector!(A, b, op)
+        @test (@allocated assemble_matrix_and_vector!(A, b, op)) == 0
+    end
+end
+
 @testset "type-stable element kernels" begin
     for p in (poisson_2d(), elasticity_3d())
         op = KernelOperator(p.res, p.jac, p.U, p.V)

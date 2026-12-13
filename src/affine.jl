@@ -141,13 +141,15 @@ Compiled operator of the linear problem `a(u, v) = l(v)`, with Gridap's names an
 (write new values into `U` in place with `Gridap.FESpaces.TrialFESpace!(U, g)`, not exported by Gridap, and assemble
 again). The lift is linear in `u_D`: nothing is
 conjugated on complex spaces, also with a `'` on the trial function (`∇(du)'`). `l = nothing`: no load,
-`b = −K_fD u_D`. `a = nothing`: a load-only operator (no matrix, no pattern), for `assemble_vector!`.
+`b = −K_fD u_D`. `a = nothing`: a load-only operator (no matrix; the sparsity pattern is not built), for
+`assemble_vector!` and `update(op, l)`.
 `assemble_matrix!(A, op)` assembles `K` only and `assemble_vector!(b, op)` the load `l` only (no lift, as Gridap's
 `assemble_vector`). `update(op, a, l)`: new forms of the same structure take the fast path of `update` on
 `KernelOperator`; `update(op, l)`: a new load only, `a` not read again (see `update`). Real and complex-valued spaces
 (`vector_type = Vector{ComplexF64}`), one or several fields, fields on different subdomains; volume, boundary, skeleton
 and interface integrals (the lift of a facet matrix covers its four blocks, plus and minus sides as trial and as test),
-H(div) fields (the lift runs on the matrix with the dof signs applied), the linear-map, factorised and uniform-cell
+H(div) fields (the lift runs on the matrix with the dof signs applied; skeleton terms of H(div) fields are assembled by
+Gridap), the linear-map, factorised and uniform-cell
 paths of the Jacobian, threads. Parts of `a` or `l` that the engine cannot compile (hybrid fallback, or spaces it does
 not support) are assembled by Gridap on their triangulations with Gridap's own lift (`collect_cell_matrix_and_vector`),
 so nothing is counted twice. The vector costs the load and, on the cells and facets with Dirichlet dofs, one product of
@@ -180,6 +182,7 @@ function AffineKernelOperator(a, l, U::FESpace, V::FESpace; nthreads::Int=Thread
         throw(ArgumentError("HyperFEMKernels: AffineKernelOperator assembles its matrix (jacobian = :assembled; got :$jacobian): " *
                             "the Dirichlet lift needs the matrix. For a matrix-free solve use " *
                             "KernelOperator((u, v) -> a(u, v) - l(v), (u, du, v) -> a(du, v), U, V; jacobian = :matrixfree)"))
+    check_arity(a, l)
     op = KernelOperator(AffineResidual(l), AffineJacobian(a), U, V; nthreads, cache_aux, linear_maps)
     x0 = zero_initial_guess(op)
     masks = dirichlet_masks(op.regions)
@@ -193,6 +196,7 @@ The operator of new forms `a`, `l` on the same spaces: the fast path of `update`
 previous ones (another coefficient, frequency or load), a new compilation otherwise (see `update` on `KernelOperator`).
 """
 function update(op::AffineKernelOperator, a, l)
+    check_arity(a, l)
     kop = update(op.op, AffineResidual(l), AffineJacobian(a))
     AffineKernelOperator(a, l, kop, op.x0, op.masks, op.lift)    # regions (and masks) are kept by `update`
 end
@@ -208,13 +212,32 @@ place (the values of an FE function, the Dirichlet values of `U`, a `CellState`)
 `assemble_vector!(b, op)` reads them at every call, without allocating.
 """
 function update(op::AffineKernelOperator, l)
+    check_arity(op.a, l)
     kop = update_residual(op.op, AffineResidual(l))
     AffineKernelOperator(op.a, l, kop, op.x0, op.masks, op.lift)
 end
 
 "A load-only operator (`a = nothing`) has no matrix: an `ArgumentError` for the calls that need one."
 check_matrix_form(op::AffineKernelOperator) = op.a === nothing &&
-    throw(ArgumentError("HyperFEMKernels: this AffineKernelOperator has no bilinear form (a = nothing): only assemble_vector! is available"))
+    throw(ArgumentError("HyperFEMKernels: this AffineKernelOperator has no bilinear form (a = nothing), so it has no matrix: " *
+                        "assemble the load with assemble_vector!(b, op), change it with update(op, l), or give a bilinear form " *
+                        "with update(op, a, l)"))
+
+"Whether `f` has a method that takes `n` positional arguments."
+takes(f, n::Int) = any(m -> m.nargs - 1 == n || (m.isva && m.nargs - 2 <= n), methods(f))
+"""
+The forms of an affine problem have the arities of Gridap's: `a(u, v)` and `l(v)` (or `nothing`). Checked when the
+operator is built or updated, so that a swapped or missing form (`update(op, a)` meant as a new bilinear form) is a
+clear error at once, not a part assembled by Gridap that fails later.
+"""
+function check_arity(a, l)
+    a === nothing || takes(a, 2) ||
+        throw(ArgumentError("HyperFEMKernels: the bilinear form of an AffineKernelOperator is a function a(u, v) (or nothing)"))
+    l === nothing || takes(l, 1) ||
+        throw(ArgumentError("HyperFEMKernels: the load of an AffineKernelOperator is a function l(v) (or nothing); " *
+                            "update(op, l) changes the load only, update(op, a, l) both forms"))
+    nothing
+end
 
 "`(A, b)`: the sparse matrix (pattern of `a`) and the vector of `op`, of its value type (`Float64` or `ComplexF64`)."
 Algebra.allocate_matrix_and_vector(op::AffineKernelOperator) =
