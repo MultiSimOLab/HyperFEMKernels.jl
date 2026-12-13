@@ -2,6 +2,8 @@
 # limit replaces the default one for that case and stays checked (a case above its limit still fails).
 #   type = "slower_than_gridap"  : compiled/Gridap (same process) allowed up to `limit` (default 1.02)
 #   type = "regression_vs_main"  : branch/main allowed up to `limit` (default 1.05; 1.25 under 5 ms)
+#   type = "bytes_vs_main"       : bytes per call allowed up to main + `limit` bytes (default main + 256 B for
+#                                  deterministic calls)
 #   threads = 0 for every thread count
 
 [[exception]]
@@ -33,3 +35,53 @@ reason = "on par with Gridap with one thread: the cost is the constitutive updat
 measured = "compiled/Gridap 1.018 [1.013–1.022] on uniform-cells, 1.010 on main aad5262 (7 pairs); 0.99 in another run; 4 threads 0.70 (2026-12-06)"
 date = "2026-12-06"
 decision = "Jesús (2026-12-06)"
+
+[[exception]]
+case = "subdomains_c/residual"
+threads = 4
+type = "bytes_vs_main"
+limit = 4096
+reason = "residual tasks from 2000 units (RES_WORK_PER_TASK, branch residual-task-work): a few more colours are split into tasks, each with its task buffers (~0.6 KiB per colour); time per call 0.95–0.99 of main"
+measured = "bytes per call 43072 → 46176 B (+3104 B) at 4 threads, minimum over the samples (gate driver on the candidate, 3 pairs, M5 Max, Julia 1.13, 2026-12-13)"
+date = "2026-12-13"
+decision = "Jesús (2026-12-13, option A: RES_WORK_PER_TASK = 2000 with these exceptions)"
+
+[[exception]]
+case = "subdomains_r/residual"
+threads = 4
+type = "bytes_vs_main"
+limit = 4096
+reason = "residual tasks from 2000 units (RES_WORK_PER_TASK, branch residual-task-work): a few more colours are split into tasks, each with its task buffers (~0.6 KiB per colour); time per call 0.95–0.99 of main"
+measured = "bytes per call 43072 → 46176 B (+3104 B) at 4 threads, minimum over the samples (gate driver on the candidate, 3 pairs, M5 Max, Julia 1.13, 2026-12-13)"
+date = "2026-12-13"
+decision = "Jesús (2026-12-13, option A: RES_WORK_PER_TASK = 2000 with these exceptions)"
+
+[[exception]]
+case = "subdomains_cif/residual"
+threads = 4
+type = "bytes_vs_main"
+limit = 4096
+reason = "residual tasks from 2000 units (RES_WORK_PER_TASK, branch residual-task-work): a few more colours are split into tasks, each with its task buffers (~0.6 KiB per colour); time per call 0.95–0.99 of main"
+measured = "bytes per call 1156224 → 1159328 B (+3104 B) at 4 threads, minimum over the samples (gate driver on the candidate, 3 pairs, M5 Max, Julia 1.13, 2026-12-13)"
+date = "2026-12-13"
+decision = "Jesús (2026-12-13, option A: RES_WORK_PER_TASK = 2000 with these exceptions)"
+
+[[exception]]
+case = "subdomains_if/residual"
+threads = 4
+type = "bytes_vs_main"
+limit = 4096
+reason = "residual tasks from 2000 units (RES_WORK_PER_TASK, branch residual-task-work): a few more colours are split into tasks, each with its task buffers (~0.6 KiB per colour); time per call 0.95–0.99 of main"
+measured = "bytes per call 1156224 → 1159328 B (+3104 B) at 4 threads, minimum over the samples (gate driver on the candidate, 3 pairs, M5 Max, Julia 1.13, 2026-12-13)"
+date = "2026-12-13"
+decision = "Jesús (2026-12-13, option A: RES_WORK_PER_TASK = 2000 with these exceptions)"
+
+[[exception]]
+case = "subdomains_aux/residual"
+threads = 4
+type = "bytes_vs_main"
+limit = 2048
+reason = "residual tasks from 2000 units (RES_WORK_PER_TASK, branch residual-task-work): a few more colours are split into tasks, each with its task buffers (~0.6 KiB per colour); time per call 0.95–0.99 of main"
+measured = "bytes per call 420880 → 422208 B (+1328 B) at 4 threads, minimum over the samples (gate driver on the candidate, 3 pairs, M5 Max, Julia 1.13, 2026-12-13)"
+date = "2026-12-13"
+decision = "Jesús (2026-12-13, option A: RES_WORK_PER_TASK = 2000 with these exceptions)"

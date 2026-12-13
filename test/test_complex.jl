@@ -273,10 +273,10 @@ skel_paths(op, kind) = [g.path for g in HK.work_summary(op).groups if g.kind ===
              (u, du, v) -> a(γ, du, v) + ∫((mean(u) * mean(u)) * (jump(v) * jump(du)) +
                                             2.0 * (mean(u) * mean(du)) * (jump(v) * jump(u)))dΛ)
     x = randn(ComplexF64, num_free_dofs(U))
-    w0 = HK.WORK_PER_TASK[]
+    w0, wr0 = HK.WORK_PER_TASK[], HK.RES_WORK_PER_TASK[]
     try
         for (nt, wpt) in ((1, w0), (4, 1))                              # 4 threads: a task per facet chunk of every colour
-            HK.WORK_PER_TASK[] = wpt
+            HK.WORK_PER_TASK[] = wpt; HK.RES_WORK_PER_TASK[] = nt == 1 ? wr0 : 1
             op = KernelOperator(mk(10.0 + 2.0im)..., U, V; nthreads=nt)
             @test nofallback_c(op)
             c = check(mk(10.0 + 2.0im)..., U, V, x; op)
@@ -284,7 +284,7 @@ skel_paths(op, kind) = [g.path for g in HK.work_summary(op).groups if g.kind ===
             nt == 1 && @test all(a -> a.bytes == 0, HK.allocations(op, x))
         end
     finally
-        HK.WORK_PER_TASK[] = w0
+        HK.WORK_PER_TASK[] = w0; HK.RES_WORK_PER_TASK[] = wr0
     end
     # the whole assembly (split, join, scatter) allocates nothing with the facet data cached; the facet Jacobian takes
     # the factorised path

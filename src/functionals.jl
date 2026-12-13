@@ -211,8 +211,7 @@ function _evaluate(R::Val, fun::KernelFunctional{F,US,T}, x::AbstractVector) whe
         auxd = aux_data(fun, g)
         for cells in g.colors                 # a reduction has no races: the colours are only a partition
             isempty(cells) && continue
-            work = length(cells) * g.geo.np * group_ndl(fun.regions, g)::Int
-            nchunks = clamp(work ÷ WORK_PER_TASK[], 1, min(fun.nthreads, length(cells)))
+            nchunks = cell_tasks(Val(:fun), length(cells), g.geo.np, group_ndl(fun.regions, g)::Int, fun.nthreads)
             if nchunks == 1
                 acc = _combine(R, acc, functional_cells(R, fun, g, x, dvals, auxd, cells))
             else

@@ -234,8 +234,8 @@ end
     U2.spaces[1] = TrialFESpace(q.V, x -> 1.0 + x[1])                 # a field space replaced: its Dirichlet values are read
     @test reldiff(Algebra.residual(op, x), Algebra.residual(KernelOperator(res2, jac2, U2, V2; nthreads=1), x)) < 1e-12
     # with threads: a fixed amount per call (the tasks), the same for a mesh 4 × larger
-    w = HK.WORK_PER_TASK[]
-    HK.WORK_PER_TASK[] = 1                                            # always as many tasks as threads
+    wr = HK.RES_WORK_PER_TASK[]
+    HK.RES_WORK_PER_TASK[] = 1                                        # always as many tasks as threads
     try
         function threaded_bytes(n)
             p = poisson_2d(; n=(n, n), order=2)
@@ -246,8 +246,47 @@ end
         small, large = threaded_bytes(20), threaded_bytes(40)
         @test large <= small + 512
     finally
-        HK.WORK_PER_TASK[] = w
+        HK.RES_WORK_PER_TASK[] = wr
     end
+    # number of tasks of a colour (`cell_tasks`): none below 2W units, never more than threads or cells, W at least per task
+    for W in (1, 2000, 20000), nt in (1, 4, 8), nc in (1, 2, 3, 7, 100), work in (0, 1, W - 1, W, 2W - 1, 2W, 5W, 100W)
+        k = HK.cell_tasks(work, W, nc, nt)
+        @test 1 <= k <= max(1, min(nt, nc))
+        work < 2W && @test k == 1
+        k > 1 && @test work ÷ k >= W
+        @test HK.cell_tasks(work + W, W, nc, nt) >= k                  # monotone in the work
+    end
+    # a residual counts points × dofs per cell with RES_WORK_PER_TASK, a functional with WORK_PER_TASK, a Jacobian
+    # points × dofs² with WORK_PER_TASK
+    for (nc, np, ndl) in ((2, 8, 72), (20, 27, 81), (64, 8, 8))
+        @test HK.cell_tasks(Val(:res), nc, np, ndl, 4) == HK.cell_tasks(nc * np * ndl, HK.RES_WORK_PER_TASK[], nc, 4)
+        @test HK.cell_tasks(Val(:fun), nc, np, ndl, 4) == HK.cell_tasks(nc * np * ndl, HK.WORK_PER_TASK[], nc, 4)
+        @test HK.cell_tasks(Val(:jac), nc, np, ndl, 4) == HK.cell_tasks(nc * np * ndl^2, HK.WORK_PER_TASK[], nc, 4)
+        @test HK.cell_tasks(Val(:blocks), nc, np, ndl, 4) == HK.cell_tasks(Val(:jac), nc, np, ndl, 4)
+    end
+    any(k -> haskey(ENV, k), ("HFK_WORK_PER_TASK", "HFK_RES_WORK_PER_TASK")) ||
+        @test HK.RES_WORK_PER_TASK[] == 2000 && HK.WORK_PER_TASK[] == 20000     # the defaults
+    # a small residual with many dofs per cell (a 3×3 tensor field on Q1 hexahedra, 2 cells per colour, 72 dofs: the
+    # L2 projection of sims/ViscoElastic) runs on the calling task with 4 threads and allocates nothing
+    model = CartesianDiscreteModel((0, 4, 0, 1, 0, 1), (4, 1, 1)); dΩ = Measure(Triangulation(model), 2)
+    V = TestFESpace(model, ReferenceFE(lagrangian, TensorValue{3,3,Float64}, 1)); U = TrialFESpace(V)
+    F = TensorValue{3,3}(ntuple(Float64, 9))
+    resP(u, v) = ∫(v ⊙ u - v ⊙ F)dΩ
+    jacP(u, du, v) = ∫(v ⊙ du)dΩ
+    op = KernelOperator(resP, jacP, U, V; nthreads=4)
+    g = op.rgroups[1]; ndl = HK.group_region(op, g).ndl
+    @test ndl == 72 && g.geo.np == 8 && maximum(length, g.colors) == 2
+    @test all(c -> HK.cell_tasks(Val(:res), length(c), g.geo.np, ndl, 4) == 1, g.colors)
+    x = randx(U); b = Algebra.residual(op, x)
+    @test rbytes(b, op, x) == 0
+    @test check(resP, jacP, U, V, x; op).res < TOL
+    # a residual of a medium mesh (Q2 vector, 81 dofs) splits its colours with 4 threads, bit-identical to 1 thread
+    p = elasticity_3d(; n=(4, 2, 2), order=2)
+    op4 = KernelOperator(p.res, p.jac, p.U, p.V; nthreads=4); op1 = KernelOperator(p.res, p.jac, p.U, p.V; nthreads=1)
+    g = op4.rgroups[1]; ndl = HK.group_region(op4, g).ndl
+    @test any(c -> HK.cell_tasks(Val(:res), length(c), g.geo.np, ndl, 4) > 1, g.colors)
+    x = randx(p.U)
+    @test Algebra.residual(op4, x) == Algebra.residual(op1, x)
 end
 
 @testset "buffers shared by the operators update derives; block size fixed with the buffers" begin
@@ -288,18 +327,19 @@ end
 end
 
 @testset "tuning switches read from the environment when the package is loaded" begin
-    code = "using HyperFEMKernels; const H = HyperFEMKernels; print(H.MATRIX_PRODUCTS[], ' ', H.WORK_PER_TASK[], ' ', H.POINT_BLOCK[])"
+    code = "using HyperFEMKernels; const H = HyperFEMKernels; print(H.MATRIX_PRODUCTS[], ' ', H.WORK_PER_TASK[], ' ', H.RES_WORK_PER_TASK[], ' ', H.POINT_BLOCK[])"
     run_with(env...) = read(addenv(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $code`, env...), String)
-    @test run_with("HFK_MATRIX_PRODUCTS" => "0", "HFK_WORK_PER_TASK" => "500", "HFK_POINT_BLOCK" => "4") == "false 500 4"
-    @test run_with("HFK_MATRIX_PRODUCTS" => "off", "HFK_WORK_PER_TASK" => "x", "HFK_POINT_BLOCK" => "0") == "false 20000 0"
-    @test run_with("HFK_MATRIX_PRODUCTS" => "", "HFK_WORK_PER_TASK" => "", "HFK_POINT_BLOCK" => "") == "true 20000 12"
+    @test run_with("HFK_MATRIX_PRODUCTS" => "0", "HFK_WORK_PER_TASK" => "500", "HFK_RES_WORK_PER_TASK" => "300", "HFK_POINT_BLOCK" => "4") == "false 500 300 4"
+    @test run_with("HFK_MATRIX_PRODUCTS" => "off", "HFK_WORK_PER_TASK" => "x", "HFK_RES_WORK_PER_TASK" => "y", "HFK_POINT_BLOCK" => "0") == "false 20000 2000 0"
+    @test run_with("HFK_MATRIX_PRODUCTS" => "", "HFK_WORK_PER_TASK" => "", "HFK_RES_WORK_PER_TASK" => "", "HFK_POINT_BLOCK" => "") == "true 20000 2000 12"
     # in the same process
-    old = get(ENV, "HFK_WORK_PER_TASK", nothing)
+    old, oldr = get(ENV, "HFK_WORK_PER_TASK", nothing), get(ENV, "HFK_RES_WORK_PER_TASK", nothing)
     try
-        ENV["HFK_WORK_PER_TASK"] = "777"; HK.read_env_settings!()
-        @test HK.WORK_PER_TASK[] == 777
+        ENV["HFK_WORK_PER_TASK"] = "777"; ENV["HFK_RES_WORK_PER_TASK"] = "333"; HK.read_env_settings!()
+        @test HK.WORK_PER_TASK[] == 777 && HK.RES_WORK_PER_TASK[] == 333
     finally
         old === nothing ? delete!(ENV, "HFK_WORK_PER_TASK") : (ENV["HFK_WORK_PER_TASK"] = old)
+        oldr === nothing ? delete!(ENV, "HFK_RES_WORK_PER_TASK") : (ENV["HFK_RES_WORK_PER_TASK"] = oldr)
         HK.read_env_settings!()
     end
 end

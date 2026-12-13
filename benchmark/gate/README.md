@@ -104,8 +104,8 @@ gives them.
 
 ## Exceptions
 
-`exceptions.toml`: a case that may be slower than Gridap, or than main, up to a limit, with the reason, the
-measurement and the decision. Every exception is a decision of Jesús; the limit stays checked, and the report
+`exceptions.toml`: a case that may be slower than Gridap, or than main, or allocate more bytes per call than main,
+up to a limit, with the reason, the measurement and the decision. Every exception is a decision of Jesús; the limit stays checked, and the report
 lists the exceptions in force.
 
 ## Files

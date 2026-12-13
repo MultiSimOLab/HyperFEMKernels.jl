@@ -53,9 +53,11 @@ The [README](../../README.md) has the short overview.
 - **Tuning switches** (process-wide; read when the package is loaded, and again by
   `HyperFEMKernels.read_env_settings!()`. `HFK_AFFINE_GEOMETRY` and `HFK_POINT_BLOCK` apply to operators built
   afterwards, `HFK_FACTORISE` to groups compiled afterwards; `HFK_MATRIX_PRODUCTS`, `HFK_UNIFORM_CELLS`,
-  `HFK_WORK_PER_TASK` and `HFK_AUX_WORK_PER_TASK` are read at every assembly, so they also change operators already
+  `HFK_WORK_PER_TASK`, `HFK_RES_WORK_PER_TASK` and `HFK_AUX_WORK_PER_TASK` are read at every assembly, so they also change operators already
   built. Boolean switches accept `1`/`0`, `true`/`false`, `yes`/`no`, `on`/`off`): `HFK_MATRIX_PRODUCTS` (`1`/`0`, element residual and Jacobian as
-  matrix products on node-contiguous fields), `HFK_WORK_PER_TASK` (minimum work per task, default 20000),
+  matrix products on node-contiguous fields), `HFK_WORK_PER_TASK` (minimum work per task of Jacobians and functionals, in points × element-matrix entries, or
+  element-vector entries for a functional, default 20000), `HFK_RES_WORK_PER_TASK` (the same for residuals, in
+  points × element-vector entries, default 2000),
   `HFK_POINT_BLOCK` (points per block of the matrix-product Jacobian, default 12, 0 = all),
   `HFK_AFFINE_GEOMETRY` (`1`/`0`, geometry once per affine cell), `HFK_FACTORISE` (`1`/`0`, factorised Jacobians),
   `HFK_UNIFORM_CELLS` (`1`/`0`, Jacobian of groups whose cells are translates of at most 8 shapes and whose integrand
