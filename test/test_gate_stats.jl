@@ -20,6 +20,9 @@ end
     @test S.bytes_limit(:call, true, 1000) == 1256
     @test S.bytes_limit(:call, false, 2^20) ≈ 1.05 * 2^20 + 65536
     @test S.bytes_limit(:simulation, false, 2^30) ≈ 1.10 * 2^30 + 2^20
+    @test S.bytes_limit(:call, true, 1000, nothing) == 1256                # no exception: the rule
+    @test S.bytes_limit(:call, true, 1000, Dict("limit" => 46432)) == 46432   # bytes_max: absolute, main not used
+    @test S.bytes_limit(:call, true, 10^6, Dict("limit" => 46432)) == 46432
     @test S.value_tol(:simulation) == 1e-7 && S.value_tol(:call) == 1e-10
     @test S.t975(3) ≈ 3.182 && S.t975(100) < 2.0
 end

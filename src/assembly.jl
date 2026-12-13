@@ -5,8 +5,10 @@ const EMPTY_SLOTS = SVector{0,Float64}()
 # not frozen at precompilation.
 "Element residual/Jacobian as matrix products on node-contiguous fields (`HFK_MATRIX_PRODUCTS`, default 1)."
 const MATRIX_PRODUCTS = Ref(true)
-"Minimum work per task of the threaded assembly, in points × element-matrix entries (`HFK_WORK_PER_TASK`, default 20000)."
+"Minimum work per task of threaded Jacobians, block passes and `KernelFunctional`s, in points × entries computed per cell (element-matrix entries; element-vector entries for a functional; `HFK_WORK_PER_TASK`, default 20000). See `cell_tasks`."
 const WORK_PER_TASK = Ref(20000)
+"Minimum work per task of threaded residuals, in points × element-vector entries per cell (`HFK_RES_WORK_PER_TASK`, default 2000). See `cell_tasks`."
+const RES_WORK_PER_TASK = Ref(2000)
 """
 Minimum number of quadrature points per task when the engine fills the auxiliary arrays it evaluates itself (FE
 functions and functions of the coordinates on volume and boundary groups, whose cost per point is small and bounded; `HFK_AUX_WORK_PER_TASK`,
@@ -1692,11 +1694,19 @@ function env_int(name, default::Int)
     n === nothing && @warn "HyperFEMKernels: $name=$v is not an integer; using $default"
     something(n, default)
 end
+"An integer switch that must be positive: a value ≤ 0 gives a warning and the default, like a non-integer one."
+function env_pos_int(name, default::Int)
+    n = env_int(name, default)
+    n >= 1 && return n
+    @warn "HyperFEMKernels: $name=$(strip(ENV[name])) is not positive; using $default"
+    default
+end
 
 "Read the tuning switches from the environment (called by `__init__`; call again after changing `ENV`)."
 function read_env_settings!()
     MATRIX_PRODUCTS[] = env_flag("HFK_MATRIX_PRODUCTS", true)
-    WORK_PER_TASK[] = max(1, env_int("HFK_WORK_PER_TASK", 20000))
+    WORK_PER_TASK[] = env_pos_int("HFK_WORK_PER_TASK", 20000)
+    RES_WORK_PER_TASK[] = env_pos_int("HFK_RES_WORK_PER_TASK", 2000)
     AUX_WORK_PER_TASK[] = max(1, env_int("HFK_AUX_WORK_PER_TASK", 512))
     POINT_BLOCK[] = env_int("HFK_POINT_BLOCK", 12)
     AFFINE_GEOMETRY[] = affine_geometry_from_env()
@@ -1744,16 +1754,41 @@ end
 # ---------------------------------------------------------------------------------------------
 # Threaded CPU driver: colours, then chunks of cells per task.
 
+"""
+    cell_tasks(work, work_per_task, ncells, nthreads) -> Int
+    cell_tasks(kind::Val, ncells, np, ndl, nthreads) -> Int
+
+Number of tasks for `ncells` cells (a colour) that compute `work` units: `work ÷ work_per_task`, at least 1, at
+most `nthreads` and `ncells`. Tasks appear from `2 × work_per_task` units and each gets at least `work_per_task`.
+The second form counts the work of a pass `kind` with `np` points and `ndl` dofs per cell: `ncells × np × ndl` for
+a residual (`Val(:res)`, `RES_WORK_PER_TASK`) and a functional (`Val(:fun)`, `WORK_PER_TASK`), `ncells × np × ndl²`
+otherwise (`WORK_PER_TASK`). A skeleton group counts with the `ndl` of its plus region, although its element vector
+and matrix hold the entries of both sides (`ndl⁺ + ndl⁻`): a conservative estimate (fewer tasks, later).
+
+One time constant behind both minima: a task pays off from about `T ≈ 6 µs` of work, so per pass
+`W = T / c`, with `c` the cost of one unit. Our measurements (Mac M5 Max, Julia 1.13, 4 threads, 2026-12-13): a
+`@sync` of a few tasks costs ~13 µs, colours of 12–14 µs break even in serial (`2T`); a residual costs 0.75–4.8 ns
+(~3) per point × element-vector entry, hence `W = 2000`; a Jacobian 0.3–1.7 ns (~1) per point × element-matrix
+entry (W ≈ 6000) and a functional ~0.5 ns, both kept at the conservative 20000.
+"""
+cell_tasks(work::Int, work_per_task::Int, ncells::Int, nthreads::Int) =
+    clamp(work ÷ max(1, work_per_task), 1, max(1, min(nthreads, ncells)))
+cell_tasks(kind::Val, ncells::Int, np::Int, ndl::Int, nthreads::Int) =
+    cell_tasks(ncells * np * task_entries(kind, ndl), work_per_task(kind), ncells, nthreads)
+task_entries(::Union{Val{:res},Val{:fun}}, ndl::Int) = ndl
+task_entries(::Val, ndl::Int) = ndl^2
+work_per_task(::Val{:res}) = RES_WORK_PER_TASK[]
+work_per_task(::Val) = WORK_PER_TASK[]
+
 function run_cells!(kind::Val, b, A, op::KernelOperator, g::AbstractGroup, x, dvals)
     if kind === Val(:jac) && is_uniform(g) && UNIFORM_CELLS[] && !op.signed
         return uniform_jacobian!(A, op, g, x, dvals, b)   # b: `nothing`, or the Dirichlet lift (`DirichletLift`, affine.jl)
     end
     auxd = aux_data(op, g)
-    ndl = g isa Group ? group_region(op, g).ndl : op.regions[g.skel.pair[1]].ndl   # a skeleton group: its plus region
+    # a skeleton group counts with the ndl of its plus region (the element arrays hold both sides): conservative
+    ndl = g isa Group ? group_region(op, g).ndl : op.regions[g.skel.pair[1]].ndl
     for color in g.colors
-        # tasks of at least WORK_PER_TASK "units" (points × element-matrix entries per cell)
-        work = length(color) * g.geo.np * ndl^2
-        nchunks = clamp(work ÷ WORK_PER_TASK[], 1, min(op.nthreads, length(color)))
+        nchunks = cell_tasks(kind, length(color), g.geo.np, ndl, op.nthreads)
         if nchunks == 1
             cells!(kind, b, A, op, g, x, dvals, auxd, color, task_buffers(g, kind, op, 1))   # no task: no allocation
         else

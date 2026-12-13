@@ -2,6 +2,9 @@
 # limit replaces the default one for that case and stays checked (a case above its limit still fails).
 #   type = "slower_than_gridap"  : compiled/Gridap (same process) allowed up to `limit` (default 1.02)
 #   type = "regression_vs_main"  : branch/main allowed up to `limit` (default 1.05; 1.25 under 5 ms)
+#   type = "bytes_max"           : bytes per call allowed up to `limit` bytes, absolute (default main + 256 B for
+#                                  deterministic calls); set to the measured bytes of the branch + 256 B, so that it
+#                                  keeps guarding the case after the merge
 #   threads = 0 for every thread count
 
 [[exception]]
@@ -33,3 +36,53 @@ reason = "on par with Gridap with one thread: the cost is the constitutive updat
 measured = "compiled/Gridap 1.018 [1.013–1.022] on uniform-cells, 1.010 on main aad5262 (7 pairs); 0.99 in another run; 4 threads 0.70 (2026-12-06)"
 date = "2026-12-06"
 decision = "Jesús (2026-12-06)"
+
+[[exception]]
+case = "subdomains_c/residual"
+threads = 4
+type = "bytes_max"
+limit = 46432
+reason = "residual tasks from 2000 units (RES_WORK_PER_TASK, branch residual-task-work): a few more colours are split into tasks, each with its task buffers (~0.6 KiB per colour); time per call 0.95–0.99 of main"
+measured = "bytes per call 46176 B at 4 threads (main 43072 B, +3104 B), minimum over the samples (final gate 20261213-093950 on d412947, 1 pair, M5 Max, Julia 1.13, 2026-12-13); limit = measured + 256 B"
+date = "2026-12-13"
+decision = "Jesús (2026-12-13, option A: RES_WORK_PER_TASK = 2000 with these exceptions; absolute limit after review)"
+
+[[exception]]
+case = "subdomains_r/residual"
+threads = 4
+type = "bytes_max"
+limit = 46432
+reason = "residual tasks from 2000 units (RES_WORK_PER_TASK, branch residual-task-work): a few more colours are split into tasks, each with its task buffers (~0.6 KiB per colour); time per call 0.95–0.99 of main"
+measured = "bytes per call 46176 B at 4 threads (main 43072 B, +3104 B), minimum over the samples (final gate 20261213-093950 on d412947, 1 pair, M5 Max, Julia 1.13, 2026-12-13); limit = measured + 256 B"
+date = "2026-12-13"
+decision = "Jesús (2026-12-13, option A: RES_WORK_PER_TASK = 2000 with these exceptions; absolute limit after review)"
+
+[[exception]]
+case = "subdomains_cif/residual"
+threads = 4
+type = "bytes_max"
+limit = 1159584
+reason = "residual tasks from 2000 units (RES_WORK_PER_TASK, branch residual-task-work): a few more colours are split into tasks, each with its task buffers (~0.6 KiB per colour); time per call 0.95–0.99 of main"
+measured = "bytes per call 1159328 B at 4 threads (main 1156224 B, +3104 B), minimum over the samples (final gate 20261213-093950 on d412947, 1 pair, M5 Max, Julia 1.13, 2026-12-13); limit = measured + 256 B"
+date = "2026-12-13"
+decision = "Jesús (2026-12-13, option A: RES_WORK_PER_TASK = 2000 with these exceptions; absolute limit after review)"
+
+[[exception]]
+case = "subdomains_if/residual"
+threads = 4
+type = "bytes_max"
+limit = 1159584
+reason = "residual tasks from 2000 units (RES_WORK_PER_TASK, branch residual-task-work): a few more colours are split into tasks, each with its task buffers (~0.6 KiB per colour); time per call 0.95–0.99 of main"
+measured = "bytes per call 1159328 B at 4 threads (main 1156224 B, +3104 B), minimum over the samples (final gate 20261213-093950 on d412947, 1 pair, M5 Max, Julia 1.13, 2026-12-13); limit = measured + 256 B"
+date = "2026-12-13"
+decision = "Jesús (2026-12-13, option A: RES_WORK_PER_TASK = 2000 with these exceptions; absolute limit after review)"
+
+[[exception]]
+case = "subdomains_aux/residual"
+threads = 4
+type = "bytes_max"
+limit = 422464
+reason = "residual tasks from 2000 units (RES_WORK_PER_TASK, branch residual-task-work): a few more colours are split into tasks, each with its task buffers (~0.6 KiB per colour); time per call 0.95–0.99 of main"
+measured = "bytes per call 422208 B at 4 threads (main 420880 B, +1328 B), minimum over the samples (final gate 20261213-093950 on d412947, 1 pair, M5 Max, Julia 1.13, 2026-12-13); limit = measured + 256 B"
+date = "2026-12-13"
+decision = "Jesús (2026-12-13, option A: RES_WORK_PER_TASK = 2000 with these exceptions; absolute limit after review)"

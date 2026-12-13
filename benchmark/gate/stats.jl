@@ -57,5 +57,7 @@ products); 5 % + 64 KiB for other calls (builds, updates: their bytes vary by ~2
 code); 10 % + 1 MiB for simulations (~5 % between processes in the A/A data).
 """
 bytes_limit(kind, exact, b) = exact ? b + 256 : kind === :simulation ? 1.10b + 2^20 : 1.05b + 65536
+"Allowed bytes per call with an exception entry `e` (`nothing`: the rule above; a `bytes_max` entry: its absolute `limit`)."
+bytes_limit(kind, exact, b, e) = e === nothing ? bytes_limit(kind, exact, b) : Int(e["limit"])
 "Relative tolerance of the results of a case between main and the branch."
 value_tol(kind) = kind === :simulation ? 1e-7 : 1e-10

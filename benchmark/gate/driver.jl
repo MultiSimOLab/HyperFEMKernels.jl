@@ -59,6 +59,8 @@ function exception(id, nt, type)
 end
 parity_limit(id, nt) = (e = exception(id, nt, "slower_than_gridap"); e === nothing ? 1.02 : Float64(e["limit"]))
 regress_limit(id, nt, t) = (e = exception(id, nt, "regression_vs_main"); e === nothing ? time_limit(t) : Float64(e["limit"]))
+"Largest bytes per call accepted for the branch: the default rule (from main's bytes `b`), or the absolute `limit` of a `bytes_max` exception."
+mem_limit(id, nt, kind, exact, b) = bytes_limit(kind, exact, b, exception(id, nt, "bytes_max"))
 
 # --- other processes: CPU of everything except the gate (ps), to wait for a quiet machine -------------------------
 const OURS = Set{Int}([getpid()])
@@ -258,7 +260,7 @@ function analyse(nt, id)
     end
     # memory: a FAIL for deterministic bytes (assemblies, products); a warning otherwise (builds, pattern builds and
     # simulations allocate amounts that change between processes running the same code, up to 25 % in the A/A runs)
-    mem_over = bk_b > bytes_limit(kind, exact, bk_m)
+    mem_over = bk_b > mem_limit(id, nt, kind, exact, bk_m)
     mv = mem_over && exact ? :fail : :pass
     vm = get(VALUES, (nt, 1, "main", id), NaN); vb = get(VALUES, (nt, 1, "branch", id), NaN)
     dv = !isfinite(vm) ? NaN : !isfinite(vb) ? Inf : abs(vb - vm) / max(abs(vm), 1e-300)   # NaN: not compared

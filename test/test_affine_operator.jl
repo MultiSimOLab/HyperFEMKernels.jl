@@ -34,13 +34,13 @@ end
 affine_ok(d) = d.A < TOL && d.b < TOL && d.Am < TOL && d.l < TOL && d.same && d.nz && d.view
 "Run `f` with every assembly split into as many tasks as the operator has threads, with the switches given."
 function with_switches(f; uniform=true, products=true, tasks=false)
-    u, m, w = HK.UNIFORM_CELLS[], HK.MATRIX_PRODUCTS[], HK.WORK_PER_TASK[]
+    u, m, w, wr = HK.UNIFORM_CELLS[], HK.MATRIX_PRODUCTS[], HK.WORK_PER_TASK[], HK.RES_WORK_PER_TASK[]
     HK.UNIFORM_CELLS[] = uniform; HK.MATRIX_PRODUCTS[] = products
-    tasks && (HK.WORK_PER_TASK[] = 1)
+    tasks && (HK.WORK_PER_TASK[] = 1; HK.RES_WORK_PER_TASK[] = 1)
     try
         return f()
     finally
-        HK.UNIFORM_CELLS[] = u; HK.MATRIX_PRODUCTS[] = m; HK.WORK_PER_TASK[] = w
+        HK.UNIFORM_CELLS[] = u; HK.MATRIX_PRODUCTS[] = m; HK.WORK_PER_TASK[] = w; HK.RES_WORK_PER_TASK[] = wr
     end
 end
 

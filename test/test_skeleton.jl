@@ -339,10 +339,10 @@ end
              (x, dx, y) -> B(c, dx, y) + ∫((mean(x[3]) * mean(dx[3]) + mean(x[3]) * mean(dx[3])) * (jump(y[3]) * jump(x[3])))dΛ2 +
                            ∫((mean(x[3]) * mean(x[3])) * (jump(y[3]) * jump(dx[3])))dΛ3)
     x = randx(X; scale=1.0)
-    w0 = HK.WORK_PER_TASK[]
+    w0, wr0 = HK.WORK_PER_TASK[], HK.RES_WORK_PER_TASK[]
     try
         for (nt, wpt) in ((1, w0), (4, 1))                              # 4 threads: a task per facet chunk of every colour
-            HK.WORK_PER_TASK[] = wpt
+            HK.WORK_PER_TASK[] = wpt; HK.RES_WORK_PER_TASK[] = nt == 1 ? wr0 : 1
             op = @test_logs (:warn, r"taken as zero") match_mode = :any KernelOperator(mk(0.7)..., X, Y; nthreads=nt)
             @test nofallback_sk(op) && length(op.regions) == 3 && length(op.skel) > 2
             c = check(mk(0.7)..., X, Y, x; op)
@@ -367,6 +367,6 @@ end
             end
         end
     finally
-        HK.WORK_PER_TASK[] = w0
+        HK.WORK_PER_TASK[] = w0; HK.RES_WORK_PER_TASK[] = wr0
     end
 end

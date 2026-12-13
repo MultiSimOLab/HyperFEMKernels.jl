@@ -10,6 +10,16 @@
   on a Q1 field with 9 components (vector or tensor 3×3), 531 to 2.0 ms on Q2 with 9, 2.5 to 0.19 ms on Q2 vec3, and
   is not slower on scalar fields (Q1 hexahedra 0.048 → 0.017 ms). A table is built once per field and operator;
   the cost was visible in small problems with a tensor field, such as HyperFEM's L2 projection of a stress.
+- **Threaded residuals: their own minimum work per task.** `run_cells!` split a residual pass into tasks with the
+  Jacobian's count, cells × points × dofs², which overstates the work of an element vector by a factor `ndl`. A
+  residual now counts cells × points × dofs per cell, with its own minimum `HFK_RES_WORK_PER_TASK` (default 2000);
+  Jacobians, block passes and `KernelFunctional` keep `HFK_WORK_PER_TASK` (20000). Both come from one rule, a task of
+  at least ~6 µs (a residual costs ~3 ns per unit; our measurement, M5 Max, 4 threads), in `cell_tasks`. Small
+  residuals with many dofs per cell (the projection of a 9-component field on colours of 2 cells in
+  `sims/ViscoElastic`) no longer spawn tasks; the residuals of medium meshes split a few more colours (+1.3–3.1 KiB
+  per call from task buffers in the subdomain cases). Results are bit-identical (cells of one colour share no dofs).
+  `HFK_WORK_PER_TASK` and `HFK_RES_WORK_PER_TASK` ≤ 0 now give a warning and the default (`HFK_WORK_PER_TASK = 0`
+  gave 1 before).
 - **`AffineKernelOperator(a, l, U, V)`: linear problems as Gridap's `AffineFEOperator`.** `assemble_matrix_and_vector!(A, b, op)`
   assembles `A = K` of `a(du, v)` and `b = l − K_fD u_D` in one pass: the Dirichlet lift is computed with the element
   matrices of the Jacobian, on the cells with Dirichlet trial dofs, before they are scattered (also with one matrix per
