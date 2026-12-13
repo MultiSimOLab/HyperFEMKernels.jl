@@ -59,8 +59,8 @@ function exception(id, nt, type)
 end
 parity_limit(id, nt) = (e = exception(id, nt, "slower_than_gridap"); e === nothing ? 1.02 : Float64(e["limit"]))
 regress_limit(id, nt, t) = (e = exception(id, nt, "regression_vs_main"); e === nothing ? time_limit(t) : Float64(e["limit"]))
-"Largest bytes per call accepted for the branch: the default rule, or main + `limit` bytes of a `bytes_vs_main` exception."
-mem_limit(id, nt, kind, exact, b) = (e = exception(id, nt, "bytes_vs_main"); e === nothing ? bytes_limit(kind, exact, b) : b + Int(e["limit"]))
+"Largest bytes per call accepted for the branch: the default rule (from main's bytes `b`), or the absolute `limit` of a `bytes_max` exception."
+mem_limit(id, nt, kind, exact, b) = bytes_limit(kind, exact, b, exception(id, nt, "bytes_max"))
 
 # --- other processes: CPU of everything except the gate (ps), to wait for a quiet machine -------------------------
 const OURS = Set{Int}([getpid()])

@@ -44,6 +44,13 @@ end
     opN = KernelOperator(e.res, e.jac, e.U, e.V; nthreads=max(2, Threads.nthreads()))
     @test reldiff(Algebra.residual(opN, x), Algebra.residual(op1, x)) < TOL
     @test reldiff(Algebra.jacobian(opN, x), Algebra.jacobian(op1, x)) < TOL
+    wr = HK.RES_WORK_PER_TASK[]
+    HK.RES_WORK_PER_TASK[] = 1                                        # colours of this mesh are small for 2000: split them
+    try
+        @test reldiff(Algebra.residual(opN, x), Algebra.residual(op1, x)) < TOL
+    finally
+        HK.RES_WORK_PER_TASK[] = wr
+    end
 end
 
 @testset "residual!/jacobian! overwrite, allocate_* and zero_initial_guess" begin
@@ -266,27 +273,35 @@ end
     end
     any(k -> haskey(ENV, k), ("HFK_WORK_PER_TASK", "HFK_RES_WORK_PER_TASK")) ||
         @test HK.RES_WORK_PER_TASK[] == 2000 && HK.WORK_PER_TASK[] == 20000     # the defaults
-    # a small residual with many dofs per cell (a 3×3 tensor field on Q1 hexahedra, 2 cells per colour, 72 dofs: the
-    # L2 projection of sims/ViscoElastic) runs on the calling task with 4 threads and allocates nothing
-    model = CartesianDiscreteModel((0, 4, 0, 1, 0, 1), (4, 1, 1)); dΩ = Measure(Triangulation(model), 2)
-    V = TestFESpace(model, ReferenceFE(lagrangian, TensorValue{3,3,Float64}, 1)); U = TrialFESpace(V)
-    F = TensorValue{3,3}(ntuple(Float64, 9))
-    resP(u, v) = ∫(v ⊙ u - v ⊙ F)dΩ
-    jacP(u, du, v) = ∫(v ⊙ du)dΩ
-    op = KernelOperator(resP, jacP, U, V; nthreads=4)
-    g = op.rgroups[1]; ndl = HK.group_region(op, g).ndl
-    @test ndl == 72 && g.geo.np == 8 && maximum(length, g.colors) == 2
-    @test all(c -> HK.cell_tasks(Val(:res), length(c), g.geo.np, ndl, 4) == 1, g.colors)
-    x = randx(U); b = Algebra.residual(op, x)
-    @test rbytes(b, op, x) == 0
-    @test check(resP, jacP, U, V, x; op).res < TOL
-    # a residual of a medium mesh (Q2 vector, 81 dofs) splits its colours with 4 threads, bit-identical to 1 thread
-    p = elasticity_3d(; n=(4, 2, 2), order=2)
-    op4 = KernelOperator(p.res, p.jac, p.U, p.V; nthreads=4); op1 = KernelOperator(p.res, p.jac, p.U, p.V; nthreads=1)
-    g = op4.rgroups[1]; ndl = HK.group_region(op4, g).ndl
-    @test any(c -> HK.cell_tasks(Val(:res), length(c), g.geo.np, ndl, 4) > 1, g.colors)
-    x = randx(p.U)
-    @test Algebra.residual(op4, x) == Algebra.residual(op1, x)
+    # the two tests below assume the default minima, whatever the environment (HFK_WORK_PER_TASK, HFK_RES_WORK_PER_TASK)
+    w0, wr0 = HK.WORK_PER_TASK[], HK.RES_WORK_PER_TASK[]
+    HK.WORK_PER_TASK[] = 20000; HK.RES_WORK_PER_TASK[] = 2000
+    try
+        # a small residual with many dofs per cell (a 3×3 tensor field on Q1 hexahedra, 2 cells per colour, 72 dofs: the
+        # L2 projection of sims/ViscoElastic) runs on the calling task with 4 threads and allocates nothing
+        model = CartesianDiscreteModel((0, 4, 0, 1, 0, 1), (4, 1, 1)); dΩ = Measure(Triangulation(model), 2)
+        V = TestFESpace(model, ReferenceFE(lagrangian, TensorValue{3,3,Float64}, 1)); U = TrialFESpace(V)
+        F = TensorValue{3,3}(ntuple(Float64, 9))
+        resP(u, v) = ∫(v ⊙ u - v ⊙ F)dΩ
+        jacP(u, du, v) = ∫(v ⊙ du)dΩ
+        op = KernelOperator(resP, jacP, U, V; nthreads=4)
+        g = op.rgroups[1]; ndl = HK.group_region(op, g).ndl
+        @test ndl == 72 && g.geo.np == 8 && maximum(length, g.colors) == 2
+        @test all(c -> HK.cell_tasks(Val(:res), length(c), g.geo.np, ndl, 4) == 1, g.colors)
+        x = randx(U); b = Algebra.residual(op, x)
+        @test rbytes(b, op, x) == 0
+        @test check(resP, jacP, U, V, x; op).res < TOL
+        # a residual of a medium mesh (Q2 vector, 81 dofs) splits its colours with 4 threads, bit-identical to 1 thread
+        p = elasticity_3d(; n=(4, 2, 2), order=2)
+        op4 = KernelOperator(p.res, p.jac, p.U, p.V; nthreads=4); op1 = KernelOperator(p.res, p.jac, p.U, p.V; nthreads=1)
+        g = op4.rgroups[1]; ndl = HK.group_region(op4, g).ndl
+        @test any(c -> HK.cell_tasks(Val(:res), length(c), g.geo.np, ndl, 4) > 1, g.colors)
+        x = randx(p.U); b = Algebra.residual(op4, x)
+        @test rbytes(b, op4, x) > 0                                       # tasks spawned (their buffers and closures)
+        @test b == Algebra.residual(op1, x)
+    finally
+        HK.WORK_PER_TASK[] = w0; HK.RES_WORK_PER_TASK[] = wr0
+    end
 end
 
 @testset "buffers shared by the operators update derives; block size fixed with the buffers" begin
@@ -337,6 +352,11 @@ end
     try
         ENV["HFK_WORK_PER_TASK"] = "777"; ENV["HFK_RES_WORK_PER_TASK"] = "333"; HK.read_env_settings!()
         @test HK.WORK_PER_TASK[] == 777 && HK.RES_WORK_PER_TASK[] == 333
+        for v in ("0", "-5")                                          # not positive: a warning and the default
+            ENV["HFK_WORK_PER_TASK"] = v; ENV["HFK_RES_WORK_PER_TASK"] = v
+            @test_logs (:warn, r"HFK_WORK_PER_TASK") (:warn, r"HFK_RES_WORK_PER_TASK") match_mode = :any HK.read_env_settings!()
+            @test HK.WORK_PER_TASK[] == 20000 && HK.RES_WORK_PER_TASK[] == 2000
+        end
     finally
         old === nothing ? delete!(ENV, "HFK_WORK_PER_TASK") : (ENV["HFK_WORK_PER_TASK"] = old)
         oldr === nothing ? delete!(ENV, "HFK_RES_WORK_PER_TASK") : (ENV["HFK_RES_WORK_PER_TASK"] = oldr)

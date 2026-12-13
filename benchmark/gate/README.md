@@ -104,9 +104,11 @@ gives them.
 
 ## Exceptions
 
-`exceptions.toml`: a case that may be slower than Gridap, or than main, or allocate more bytes per call than main,
-up to a limit, with the reason, the measurement and the decision. Every exception is a decision of Jesús; the limit stays checked, and the report
-lists the exceptions in force.
+`exceptions.toml`: a case that may be slower than Gridap, or than main, or allocate more bytes per call than the
+default rule allows, up to a limit, with the reason, the measurement and the decision. Every exception is a decision of Jesús; the limit stays checked, and the report
+lists the exceptions in force. A bytes exception (`bytes_max`) is an absolute number of bytes per call (the measured
+bytes of the branch + 256 B), not an amount over main: after the merge it keeps guarding the case, and a later
+increase needs a new decision.
 
 ## Files
 

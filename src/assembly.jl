@@ -1694,12 +1694,19 @@ function env_int(name, default::Int)
     n === nothing && @warn "HyperFEMKernels: $name=$v is not an integer; using $default"
     something(n, default)
 end
+"An integer switch that must be positive: a value ≤ 0 gives a warning and the default, like a non-integer one."
+function env_pos_int(name, default::Int)
+    n = env_int(name, default)
+    n >= 1 && return n
+    @warn "HyperFEMKernels: $name=$(strip(ENV[name])) is not positive; using $default"
+    default
+end
 
 "Read the tuning switches from the environment (called by `__init__`; call again after changing `ENV`)."
 function read_env_settings!()
     MATRIX_PRODUCTS[] = env_flag("HFK_MATRIX_PRODUCTS", true)
-    WORK_PER_TASK[] = max(1, env_int("HFK_WORK_PER_TASK", 20000))
-    RES_WORK_PER_TASK[] = max(1, env_int("HFK_RES_WORK_PER_TASK", 2000))
+    WORK_PER_TASK[] = env_pos_int("HFK_WORK_PER_TASK", 20000)
+    RES_WORK_PER_TASK[] = env_pos_int("HFK_RES_WORK_PER_TASK", 2000)
     AUX_WORK_PER_TASK[] = max(1, env_int("HFK_AUX_WORK_PER_TASK", 512))
     POINT_BLOCK[] = env_int("HFK_POINT_BLOCK", 12)
     AFFINE_GEOMETRY[] = affine_geometry_from_env()
@@ -1755,7 +1762,8 @@ Number of tasks for `ncells` cells (a colour) that compute `work` units: `work �
 most `nthreads` and `ncells`. Tasks appear from `2 × work_per_task` units and each gets at least `work_per_task`.
 The second form counts the work of a pass `kind` with `np` points and `ndl` dofs per cell: `ncells × np × ndl` for
 a residual (`Val(:res)`, `RES_WORK_PER_TASK`) and a functional (`Val(:fun)`, `WORK_PER_TASK`), `ncells × np × ndl²`
-otherwise (`WORK_PER_TASK`).
+otherwise (`WORK_PER_TASK`). A skeleton group counts with the `ndl` of its plus region, although its element vector
+and matrix hold the entries of both sides (`ndl⁺ + ndl⁻`): a conservative estimate (fewer tasks, later).
 
 One time constant behind both minima: a task pays off from about `T ≈ 6 µs` of work, so per pass
 `W = T / c`, with `c` the cost of one unit. Our measurements (Mac M5 Max, Julia 1.13, 4 threads, 2026-12-13): a
@@ -1777,7 +1785,8 @@ function run_cells!(kind::Val, b, A, op::KernelOperator, g::AbstractGroup, x, dv
         return uniform_jacobian!(A, op, g, x, dvals, b)   # b: `nothing`, or the Dirichlet lift (`DirichletLift`, affine.jl)
     end
     auxd = aux_data(op, g)
-    ndl = g isa Group ? group_region(op, g).ndl : op.regions[g.skel.pair[1]].ndl   # a skeleton group: its plus region
+    # a skeleton group counts with the ndl of its plus region (the element arrays hold both sides): conservative
+    ndl = g isa Group ? group_region(op, g).ndl : op.regions[g.skel.pair[1]].ndl
     for color in g.colors
         nchunks = cell_tasks(kind, length(color), g.geo.np, ndl, op.nthreads)
         if nchunks == 1
