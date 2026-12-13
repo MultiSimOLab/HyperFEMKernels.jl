@@ -232,7 +232,8 @@ matrix already computed for `A` is applied to the Dirichlet values (the lift), a
 The lift is bilinear, as in Gridap: on complex-valued spaces a `'` on the trial function (`∇(u)'`) does not conjugate
 the Dirichlet values. It covers what the compiled Jacobian covers: volume and boundary integrals, skeleton and
 interface integrals in `a` (the four blocks of a facet matrix, each side with its own fields), H(div) fields (the
-lift runs on the matrix with the dof signs applied) and fields on different subdomains; the parts of `a` or `l` that
+lift runs on the matrix with the dof signs applied; skeleton terms of H(div) fields are assembled by Gridap) and
+fields on different subdomains; the parts of `a` or `l` that
 Gridap assembles (hybrid fallback) are lifted by Gridap on their own triangulations. `assemble_matrix!(A, op)`
 assembles only `K`, `assemble_vector!(b, op)` only the load `l` (no lift, as Gridap's `assemble_vector`), and
 `l = nothing` gives `b = −K_fD u_D`.
@@ -250,7 +251,8 @@ assemble_vector!(b, op)
 ```
 
 `update(op, l)` keeps the groups of `a`, the pattern and the lift; a load of another structure compiles only its own
-groups. `AffineKernelOperator(nothing, l, V, V)` is a load-only operator (no bilinear form, no matrix), for
+groups. `AffineKernelOperator(nothing, l, V, V)` is a load-only operator (no bilinear form, no matrix, no sparsity
+pattern), for
 `assemble_vector!` and `update(op, l)`, e.g. the right-hand side of a projection. A matrix-free Jacobian is not
 available with `AffineKernelOperator` (the lift needs the Dirichlet columns of the matrix): use a `KernelOperator` of
 `a − l` with `jacobian = :matrixfree` and `b = −r(0)` (`residual!` at `zero_initial_guess(op)`), which on complex

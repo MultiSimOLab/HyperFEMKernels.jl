@@ -400,7 +400,7 @@ assembled(op) = assemble_matrix_and_vector!(allocate_matrix_and_vector(op)..., o
     # a = nothing: a load-only operator (no matrix)
     for l in (mkl(1.0), v -> ∫(v)dΩ + ∫(0.3 * mean(v))dΛ)
         ol = AffineKernelOperator(nothing, l, V, V; nthreads=1)
-        @test isempty(ol.op.jgroups) && nnz(HK.sparsity_pattern(ol)) == 0
+        @test isempty(ol.op.jgroups) && ol.op.pattern.A0 === nothing          # no pattern built
         bl = zeros(num_free_dofs(V))
         @test reldiff(assemble_vector!(bl, ol), assemble_vector(l, V)) < TOL
         o2 = update(ol, mkl(4.0))
@@ -412,7 +412,83 @@ assembled(op) = assemble_matrix_and_vector!(allocate_matrix_and_vector(op)..., o
     end
 end
 
+@testset "a = nothing: no pattern, the memory of a matrix-free operator, its vector bit for bit; a Gridap operator" begin
+    # what HyperFEM's projector used before: a matrix-free operator with a mass it never assembles. A tensor field
+    # (9 components, ndl 72) makes the positions of a pattern (ndl² per cell) dominate the memory if it were built
+    model = CartesianDiscreteModel((0, 1, 0, 1, 0, 1), (4, 4, 4)); dΩ = Measure(Triangulation(model), 2)
+    T = TensorValue{3,3,Float64,9}
+    W = TestFESpace(model, ReferenceFE(lagrangian, T, 1))
+    xh = interpolate(x -> T(ntuple(i -> i * x[1] + x[2], 9)), W)
+    l(v) = ∫(v ⊙ xh)dΩ
+    for nthreads in (1, 4)
+        ol = AffineKernelOperator(nothing, l, W, W; nthreads)
+        mf = KernelOperator((u, v) -> l(v), (u, du, v) -> ∫(du ⊙ v)dΩ, W, W; jacobian=:matrixfree, nthreads)
+        @test ol.op.pattern.A0 === nothing && Base.summarysize(ol.op) < 1.25 * Base.summarysize(mf)
+        x0 = zero_initial_guess(mf)
+        @test with_switches(() -> assemble_vector!(zeros(num_free_dofs(W)), ol) == residual!(allocate_residual(mf, x0), mf, x0); tasks=nthreads > 1)
+        @test ol.op.pattern.A0 === nothing
+    end
+    # an operator assembled entirely by Gridap (a multiplier on a boundary: a field on cells of another dimension):
+    # update(op, l) does not call `a` nor build another pattern
+    model2 = CartesianDiscreteModel((0, 1, 0, 1), (6, 4))
+    Ω = Triangulation(model2); dΩ2 = Measure(Ω, 2); Γ = BoundaryTriangulation(model2; tags=[7]); dΓ = Measure(Γ, 2)
+    V = TestFESpace(model2, ReferenceFE(lagrangian, Float64, 1); dirichlet_tags=[8]); U = TrialFESpace(V, x -> 1 + x[2])
+    M = TestFESpace(Γ, ReferenceFE(lagrangian, Float64, 1))
+    X = MultiFieldFESpace([U, TrialFESpace(M)]); Y = MultiFieldFESpace([V, M])
+    calls = Ref(0)
+    a((u, λ), (v, μ)) = (calls[] += 1; ∫(∇(v) ⋅ ∇(u))dΩ2 + ∫(μ * u + v * λ)dΓ)
+    mkl(α) = ((v, μ),) -> ∫(v)dΩ2 + ∫(α * μ)dΓ
+    op = quietly(() -> AffineKernelOperator(a, mkl(1.0), X, Y; nthreads=1))
+    @test isempty(op.op.regions)
+    calls[] = 0; HK.reset_counters!()
+    op2 = quietly(() -> update(op, mkl(2.0)))
+    @test calls[] == 0 && HK.counters().patterns_built == 0 && op2.op.pattern === op.op.pattern
+    @test affine_ok(affine_diffs(op2, affine_ref(a, mkl(2.0), X, Y, dΩ2)))
+end
+
+@testset "update(op, l): 4 threads, several regions, a skeleton the Jacobian lacks, interleaved with update(op, a, l)" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1), (6, 5))
+    Ω1 = Triangulation(model, collect(1:12)); Ω2 = Triangulation(model, collect(13:30))
+    dΩ1 = Measure(Ω1, 4); dΩ2 = Measure(Ω2, 4); dΓi = Measure(InterfaceTriangulation(Ω1, Ω2), 4)
+    dΓn = Measure(InterfaceTriangulation(Ω1, Ω2), 4)                     # a new interface object: not in the Jacobian
+    dΛ2 = Measure(SkeletonTriangulation(Ω2), 4)                           # facets inside Ω2: not in the Jacobian
+    V1 = TestFESpace(Ω1, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=[7])
+    V2 = TestFESpace(Ω2, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=[8])
+    X = MultiFieldFESpace([TrialFESpace(V1, x -> 1.0 + x[2]), TrialFESpace(V2, x -> 2.0 - x[2]^2)]); Y = MultiFieldFESpace([V1, V2])
+    mka(c) = ((u, p), (v, q)) -> ∫(c * (∇(v) ⋅ ∇(u)))dΩ1 + ∫(∇(q) ⋅ ∇(p) + q * p)dΩ2 + ∫(v.⁺ * p.⁻ + 0.5 * (q.⁻ * u.⁺))dΓi
+    mkl(s) = ((v, q),) -> ∫(s * v)dΩ1 + ∫(q)dΩ2
+    ln((v, q)) = ∫(v)dΩ1 + ∫(0.3 * v.⁺)dΓn                               # a load on the new interface object
+    ls((v, q)) = ∫(q)dΩ2 + ∫(0.4 * mean(q))dΛ2                            # a load on a skeleton of a region
+    for nthreads in (1, 4)
+        op = AffineKernelOperator(mka(1.0), mkl(1.0), X, Y; nthreads)
+        @test length(op.op.regions) == 2
+        a = mka(1.0)
+        for (step, f) in enumerate((o -> update(o, mkl(2.0)), o -> update(o, ln), o -> update(o, mka(3.0), ln), o -> update(o, ls),
+                                    o -> update(o, mkl(0.5))))
+            op = f(op)
+            step == 3 && (a = mka(3.0))
+            l = HK.forms(op)[2]
+            @test isempty(op.op.fallback.rtrians) && isempty(op.op.fallback.jtrians)
+            @test affine_ok(with_switches(() -> affine_diffs(op, affine_ref(a, l, X, Y, dΩ1)); tasks=nthreads > 1))
+            if step != 3                                                  # update(op, l) as update(op, a, l), bit for bit
+                A1, b1 = with_switches(() -> assembled(op); tasks=nthreads > 1)
+                A2, b2 = with_switches(() -> assembled(update(op, a, l)); tasks=nthreads > 1)
+                @test nonzeros(A1) == nonzeros(A2) && b1 == b2
+            end
+        end
+    end
+end
+
 @testset "clear errors" begin
+    # a form with the wrong arity: at once, not a part assembled by Gridap that fails later
+    pe = poisson_2d()
+    ae(u, v) = ∫(∇(v) ⋅ ∇(u))pe.dΩ; le(v) = ∫(v)pe.dΩ
+    @test occursin("l(v)", affine_error(() -> AffineKernelOperator(ae, ae, pe.U, pe.V)))
+    @test occursin("a(u, v)", affine_error(() -> AffineKernelOperator(le, le, pe.U, pe.V)))
+    ope = AffineKernelOperator(ae, le, pe.U, pe.V)
+    @test occursin("l(v)", affine_error(() -> update(ope, ae, ae)))
+    @test occursin("l(v)", affine_error(() -> update(ope, ae)))
+    @test occursin("update(op, a, l)", affine_error(() -> allocate_matrix_and_vector(AffineKernelOperator(nothing, le, pe.V, pe.V))))
     # matrix-free: the lift needs the matrix; the message points to a KernelOperator of a − l
     pp = poisson_2d()
     msg = affine_error(() -> AffineKernelOperator((u, v) -> ∫(∇(v) ⋅ ∇(u))pp.dΩ, v -> ∫(v)pp.dΩ, pp.U, pp.V; jacobian=:matrixfree))

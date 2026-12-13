@@ -391,26 +391,18 @@ end
 # A base without `AffineKernelOperator` assembles the same system with a `KernelOperator` of a − l (b = −r(0), equal up to
 # rounding for these forms, which have no `'` on a complex trial function); Gridap: `collect_cell_matrix_and_vector`
 # with the Dirichlet values (`zero(U)`) and `assemble_matrix_and_vector!`, what `AffineFEOperator` does.
-"Whether this version's `AffineKernelOperator` compiles `a` with its skeleton terms (an `ArgumentError` before)."
-function affine_supports(a, l, U, V)
-    isdefined(HK, :AffineKernelOperator) || return false
-    try
-        HK.AffineKernelOperator(a, l, U, V)
-        true
-    catch e
-        e isa ArgumentError || rethrow()
-        false
-    end
-end
-function affine_system_case!(id, a, l, U, V)
+"Whether this version's `AffineKernelOperator` compiles skeleton terms in `a` (the version that added `update(op, l)`)."
+affine_skeletons() = isdefined(HK, :AffineKernelOperator) && hasmethod(HK.update, Tuple{HK.AffineKernelOperator,Any})
+function affine_system_case!(id, a, l, U, V; affine=isdefined(HK, :AffineKernelOperator), skeleton=false)
     du, dv, uhd = get_trial_fe_basis(U), get_fe_basis(V), zero(U)
     assem = SparseMatrixAssembler(U, V)
     data = collect_cell_matrix_and_vector(U, V, a(du, dv), l(dv), uhd)
     Ag, bg = allocate_matrix_and_vector(assem, data)
     gridap() = assemble_matrix_and_vector!(Ag, bg, assem, collect_cell_matrix_and_vector(U, V, a(du, dv), l(dv), uhd))
-    affine = affine_supports(a, l, U, V)
     if affine
         op = HK.AffineKernelOperator(a, l, U, V)
+        skeleton && (any(g -> g isa HK.SkeletonGroup, op.op.jgroups) ||
+                     error("$id: the skeleton terms of `a` are not compiled ($(HK.work_summary(op).fallback))"))
         Ak, bk = allocate_matrix_and_vector(op)
         kernel = () -> assemble_matrix_and_vector!(Ak, bk, op)
     else
@@ -423,23 +415,21 @@ function affine_system_case!(id, a, l, U, V)
 end
 """
 A new load with the same bilinear form and its vector: `update(op, l)` + `assemble_vector!` (a base without it:
-`update(op, a, l)`, which reads `a` again), against Gridap's `assemble_vector!` of the load.
+`update(op, a, l)`, which reads `a` again), against Gridap's `assemble_vector!` of the load. Each call builds the load
+again (a new closure of the same structure: the fast path).
 """
 function affine_load_case!(id, a, mkl, U, V)
     assem = SparseMatrixAssembler(U, V)
-    bg = assemble_vector(mkl(1.0), V)
-    c = Ref(1.0)
-    gridap() = (c[] = 3.0 - c[]; assemble_vector!(mkl(c[]), bg, assem, V))
+    bg = assemble_vector(mkl(2.0), V)
+    gridap() = assemble_vector!(mkl(2.0), bg, assem, V)
     op = HK.AffineKernelOperator(a, mkl(1.0), U, V)
     bk = similar(bg)
     if hasmethod(HK.update, Tuple{typeof(op),Any})
-        kernel = () -> (c[] = 3.0 - c[]; assemble_vector!(bk, HK.update(op, mkl(c[]))))
+        kernel = () -> assemble_vector!(bk, HK.update(op, mkl(2.0)))
     else
-        kernel = () -> (c[] = 3.0 - c[]; assemble_vector!(bk, HK.update(op, a, mkl(c[]))))
+        kernel = () -> assemble_vector!(bk, HK.update(op, a, mkl(2.0)))
     end
-    # the coefficient alternates between 2 and 1 at every call: the value is read after a call with c = 1, so that it
-    # does not depend on how many calls each process made
-    add!(id, :call, gridap, kernel; value=() -> (c[] = 2.0; kernel(); nrm(bk)), info=op_info(op.op))
+    add!(id, :call, gridap, kernel; value=() -> nrm(bk), info=op_info(op.op))
 end
 function group_affine()
     # real linear elasticity Q1 40³, non-zero Dirichlet values on two faces (the problem of the design measurements)
@@ -459,13 +449,14 @@ function group_affine()
     lc(q) = ∫((1.0 + 0.5im) * q)dΩc
     affine_system_case!("affine/harmonic_c_q2_16", ac, lc, Uc, Vc)
     # a skeleton term in `a` (CG with a jump penalty of the gradient), Q2 2D 120², non-zero Dirichlet values on the
-    # boundary; a base whose `AffineKernelOperator` refuses it assembles a `KernelOperator` of a − l (b = −r(0))
+    # boundary; a base whose `AffineKernelOperator` refuses it (before `update(op, l)`) assembles a `KernelOperator` of
+    # a − l (b = −r(0)); a version that should compile it and does not is an error
     ms = CartesianDiscreteModel((0, 1, 0, 1), (120, 120)); dΩs = Measure(Triangulation(ms), 4)
     dΛs = Measure(SkeletonTriangulation(ms), 4)
     Vs = TestFESpace(ms, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags="boundary"); Us = TrialFESpace(Vs, x -> x[1] + 2x[2]^2)
     as(u, v) = ∫(∇(v) ⋅ ∇(u))dΩs + ∫(0.01 * (jump(∇(v)) ⋅ jump(∇(u))))dΛs
     ls(v) = ∫(2.0 * v)dΩs
-    affine_system_case!("affine/skeleton", as, ls, Us, Vs)
+    affine_system_case!("affine/skeleton", as, ls, Us, Vs; affine=affine_skeletons(), skeleton=affine_skeletons())
     # a new load (an FE function times a coefficient) with the same bilinear form: elasticity Q1 40³ of the first case
     fh = interpolate(x -> VectorValue(sin(x[1]), x[2], -1.0), V)
     mkl(s) = v -> ∫(s * (fh ⋅ v))dΩ
