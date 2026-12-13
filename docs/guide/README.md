@@ -227,17 +227,34 @@ assemble_matrix_and_vector!(A, b, op)     # A = K, b = l − K_fD u_D (u_D: the 
 uh = FEFunction(U, A \ b)
 ```
 
-The vector is assembled in the same pass as the matrix: on the cells with Dirichlet dofs, the element matrix already
-computed for `A` is applied to the Dirichlet values (the lift), at the cost of a product per such cell. The lift is
-bilinear, as in Gridap: on complex-valued spaces a `'` on the trial function (`∇(u)'`) does not conjugate the
-Dirichlet values. `assemble_matrix!(A, op)` assembles only `K`, `assemble_vector!(b, op)` only the load `l` (no lift,
-as Gridap's `assemble_vector`), and `l = nothing` gives `b = −K_fD u_D`. New Dirichlet values written into `U`
-(`Gridap.FESpaces.TrialFESpace!(U, g)`, which Gridap does not export) are used by the next assembly; new coefficients, loads or frequencies of the same structure go
-through `op = update(op, a, l)` (fast path, the matrices allocated before are reused). Not yet with
-`AffineKernelOperator`: skeleton and interface integrals in `a` (they may be in `l`), parts of the form assembled by
-Gridap, H(div) fields and a matrix-free Jacobian (clear errors): for those, a `KernelOperator` of `a − l` with
-`b = −r(0)` (`residual!` at `zero_initial_guess(op)`), which on complex spaces conjugates the Dirichlet values under a
-`'` on the unknown, as Gridap's `FEOperator` does.
+The vector is assembled in the same pass as the matrix: on the cells (and facets) with Dirichlet dofs, the element
+matrix already computed for `A` is applied to the Dirichlet values (the lift), at the cost of a product per such cell.
+The lift is bilinear, as in Gridap: on complex-valued spaces a `'` on the trial function (`∇(u)'`) does not conjugate
+the Dirichlet values. It covers what the compiled Jacobian covers: volume and boundary integrals, skeleton and
+interface integrals in `a` (the four blocks of a facet matrix, each side with its own fields), H(div) fields (the
+lift runs on the matrix with the dof signs applied) and fields on different subdomains; the parts of `a` or `l` that
+Gridap assembles (hybrid fallback) are lifted by Gridap on their own triangulations. `assemble_matrix!(A, op)`
+assembles only `K`, `assemble_vector!(b, op)` only the load `l` (no lift, as Gridap's `assemble_vector`), and
+`l = nothing` gives `b = −K_fD u_D`.
+
+What changes between assemblies decides what to call:
+
+```julia
+TrialFESpace!(U, g)                  # new Dirichlet values (Gridap.FESpaces, not exported by Gridap)
+get_free_dof_values(fh) .= …         # new values of an FE function read by the forms
+assemble_matrix_and_vector!(A, b, op)   # reads both: no update, no allocation
+
+op = update(op, a, l)                # new coefficients, loads or frequencies (fast path when the structure is the same)
+op = update(op, l)                   # a new load only: `a` is not read again (bit-identical to update(op, a, l))
+assemble_vector!(b, op)
+```
+
+`update(op, l)` keeps the groups of `a`, the pattern and the lift; a load of another structure compiles only its own
+groups. `AffineKernelOperator(nothing, l, V, V)` is a load-only operator (no bilinear form, no matrix), for
+`assemble_vector!` and `update(op, l)`, e.g. the right-hand side of a projection. A matrix-free Jacobian is not
+available with `AffineKernelOperator` (the lift needs the Dirichlet columns of the matrix): use a `KernelOperator` of
+`a − l` with `jacobian = :matrixfree` and `b = −r(0)` (`residual!` at `zero_initial_guess(op)`), which on complex
+spaces conjugates the Dirichlet values under a `'` on the unknown, as Gridap's `FEOperator` does.
 
 With HyperFEM, `StaticLinearModel(l, a, U, V, bc; backend = :compiled)` assembles the linear system with the
 compiled backend.

@@ -391,13 +391,25 @@ end
 # A base without `AffineKernelOperator` assembles the same system with a `KernelOperator` of a − l (b = −r(0), equal up to
 # rounding for these forms, which have no `'` on a complex trial function); Gridap: `collect_cell_matrix_and_vector`
 # with the Dirichlet values (`zero(U)`) and `assemble_matrix_and_vector!`, what `AffineFEOperator` does.
+"Whether this version's `AffineKernelOperator` compiles `a` with its skeleton terms (an `ArgumentError` before)."
+function affine_supports(a, l, U, V)
+    isdefined(HK, :AffineKernelOperator) || return false
+    try
+        HK.AffineKernelOperator(a, l, U, V)
+        true
+    catch e
+        e isa ArgumentError || rethrow()
+        false
+    end
+end
 function affine_system_case!(id, a, l, U, V)
     du, dv, uhd = get_trial_fe_basis(U), get_fe_basis(V), zero(U)
     assem = SparseMatrixAssembler(U, V)
     data = collect_cell_matrix_and_vector(U, V, a(du, dv), l(dv), uhd)
     Ag, bg = allocate_matrix_and_vector(assem, data)
     gridap() = assemble_matrix_and_vector!(Ag, bg, assem, collect_cell_matrix_and_vector(U, V, a(du, dv), l(dv), uhd))
-    if isdefined(HK, :AffineKernelOperator)
+    affine = affine_supports(a, l, U, V)
+    if affine
         op = HK.AffineKernelOperator(a, l, U, V)
         Ak, bk = allocate_matrix_and_vector(op)
         kernel = () -> assemble_matrix_and_vector!(Ak, bk, op)
@@ -407,7 +419,25 @@ function affine_system_case!(id, a, l, U, V)
         Ak, bk = allocate_jacobian(op, x0), allocate_residual(op, x0)
         kernel = () -> (residual!(bk, op, x0); bk .*= -1; jacobian!(Ak, op, x0))
     end
-    add!(id, :call, gridap, kernel; value=() -> nrm(bk), info=op_info(isdefined(HK, :AffineKernelOperator) ? op.op : op), exact=true)
+    add!(id, :call, gridap, kernel; value=() -> nrm(bk), info=op_info(affine ? op.op : op), exact=true)
+end
+"""
+A new load with the same bilinear form and its vector: `update(op, l)` + `assemble_vector!` (a base without it:
+`update(op, a, l)`, which reads `a` again), against Gridap's `assemble_vector!` of the load.
+"""
+function affine_load_case!(id, a, mkl, U, V)
+    assem = SparseMatrixAssembler(U, V)
+    bg = assemble_vector(mkl(1.0), V)
+    c = Ref(1.0)
+    gridap() = (c[] = 3.0 - c[]; assemble_vector!(mkl(c[]), bg, assem, V))
+    op = HK.AffineKernelOperator(a, mkl(1.0), U, V)
+    bk = similar(bg)
+    if hasmethod(HK.update, Tuple{typeof(op),Any})
+        kernel = () -> (c[] = 3.0 - c[]; assemble_vector!(bk, HK.update(op, mkl(c[]))))
+    else
+        kernel = () -> (c[] = 3.0 - c[]; assemble_vector!(bk, HK.update(op, a, mkl(c[]))))
+    end
+    add!(id, :call, gridap, kernel; value=() -> nrm(bk), info=op_info(op.op))
 end
 function group_affine()
     # real linear elasticity Q1 40³, non-zero Dirichlet values on two faces (the problem of the design measurements)
@@ -426,6 +456,18 @@ function group_affine()
     ac(p, q) = ∫(∇(q) ⋅ ∇(p) - k^2 * (q * p))dΩc + ∫((im * k) * (q * p))dΓc
     lc(q) = ∫((1.0 + 0.5im) * q)dΩc
     affine_system_case!("affine/harmonic_c_q2_16", ac, lc, Uc, Vc)
+    # a skeleton term in `a` (CG with a jump penalty of the gradient), Q2 2D 120², non-zero Dirichlet values on the
+    # boundary; a base whose `AffineKernelOperator` refuses it assembles a `KernelOperator` of a − l (b = −r(0))
+    ms = CartesianDiscreteModel((0, 1, 0, 1), (120, 120)); dΩs = Measure(Triangulation(ms), 4)
+    dΛs = Measure(SkeletonTriangulation(ms), 4)
+    Vs = TestFESpace(ms, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags="boundary"); Us = TrialFESpace(Vs, x -> x[1] + 2x[2]^2)
+    as(u, v) = ∫(∇(v) ⋅ ∇(u))dΩs + ∫(0.01 * (jump(∇(v)) ⋅ jump(∇(u))))dΛs
+    ls(v) = ∫(2.0 * v)dΩs
+    affine_system_case!("affine/skeleton", as, ls, Us, Vs)
+    # a new load (an FE function times a coefficient) with the same bilinear form: elasticity Q1 40³ of the first case
+    fh = interpolate(x -> VectorValue(sin(x[1]), x[2], -1.0), V)
+    mkl(s) = v -> ∫(s * (fh ⋅ v))dΩ
+    isdefined(HK, :AffineKernelOperator) && affine_load_case!("affine/load", a, mkl, U, V)
 end
 
 include(joinpath(@__DIR__, "groups.jl"))

@@ -378,6 +378,7 @@ function cells!(::Val{K}, b, A, op::KernelOperator, g::SkeletonGroup{NSV,NSU,PF,
             gather_cell!(xl, fp, x, dvals, cp)
             gather_cell!(xl, fm, x, dvals, cm, ndl)
             element_jacobian!(KeT, g, xl, auxd, lf, Wb)
+            lift_facet!(b, KeT, fp, fm, dvals, cp, cm, ndl, skel.pair)   # b: `nothing` (`jacobian!`) or a `DirichletLift`
             scatter_jacobian!(nzv, skel.nzpos, KeT, n2, nzcol(skel, f))
         end
     end

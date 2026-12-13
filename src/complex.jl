@@ -591,7 +591,9 @@ function cells!(::Val{K}, b, A, op::KernelOperator, g::SkeletonGroup, x, dvals, 
             scatter_residual!(b, fm, buf.rec, cm, ndl)
         else
             element_jacobian_split!(buf.Kr, buf.Ki, g, buf.xr, buf.xi, auxd, lf, buf.dNb)
-            scatter_jacobian!(A, skel.nzpos, join_parts!(buf.Kc, buf.Kr, buf.Ki), n2, nzcol(skel, f))
+            Kc = join_parts!(buf.Kc, buf.Kr, buf.Ki)
+            lift_facet!(b, Kc, fp, fm, dvals, cp, cm, ndl, skel.pair)   # b: `nothing` or a `DirichletLift`
+            scatter_jacobian!(A, skel.nzpos, Kc, n2, nzcol(skel, f))
         end
     end
     nothing

@@ -3,7 +3,8 @@
 # The vector is b = l − K_fD u_D: the load `l` (the residual groups of an operator whose residual is `l`) minus the
 # Jacobian of `a` applied to the Dirichlet values (the lift), computed in the same pass as the matrix: after the
 # element matrix of a cell with Dirichlet trial dofs, and before it is scattered, `Ke[test, dir] * u_D` is
-# subtracted from the free test rows of the cell (`lift_cell!`). The lift uses only the bilinear form, so it is
+# subtracted from the free test rows of the cell (`lift_cell!`; a facet matrix of a skeleton or an interface: its four
+# blocks, `lift_facet!`). Parts assembled by Gridap are lifted by Gridap (`fallback_affine!`). The lift uses only the bilinear form, so it is
 # linear in u_D (nothing is conjugated, as in Gridap), unlike −r(0) of the residual of `a − l`, which evaluates `a`
 # at the Dirichlet values (a `'` on the trial function conjugates them on complex spaces). `jacobian!` passes
 # `nothing` instead of a lift and is unchanged.
@@ -19,6 +20,7 @@ struct AffineJacobian{A}
     a::A
 end
 (j::AffineJacobian)(u, du, v) = j.a(du, v)
+(j::AffineJacobian{Nothing})(u, du, v) = DomainContribution()     # no bilinear form: a load-only operator
 
 """
 Dirichlet lift of an assembly: the vector `b` it is subtracted from and, per region, whether each cell (column of
@@ -72,18 +74,39 @@ free test rows of the lift vector; nothing for `lift = nothing` (`jacobian!`) or
 @inline lift_cell!(::Nothing, E, fields, dvals, sc, region) = nothing
 @inline function lift_cell!(lift::DirichletLift, E, fields::Vector{FieldLayout}, dvals, sc::Integer, region::Int)
     @inbounds lift.masks[region][sc] || return nothing
+    lift_block!(lift.b, E, fields, sc, 0, fields, sc, 0, dvals)
+end
+
+"""
+The same for a facet matrix (`(ndl⁺ + ndl⁻)²`, the plus side first): its four blocks (plus/minus trial × plus/minus
+test), each side with the fields and the cell of its region (`pair`); nothing when neither cell has Dirichlet dofs.
+"""
+@inline lift_facet!(::Nothing, E, fp, fm, dvals, cp, cm, ndl, pair) = nothing
+@inline function lift_facet!(lift::DirichletLift, E, fp::Vector{FieldLayout}, fm::Vector{FieldLayout}, dvals, cp::Integer,
+                             cm::Integer, ndl::Int, pair::NTuple{2,Int})
+    @inbounds (lift.masks[pair[1]][cp] || lift.masks[pair[2]][cm]) || return nothing
     b = lift.b
-    for fu in fields
+    lift_block!(b, E, fp, cp, 0, fp, cp, 0, dvals); lift_block!(b, E, fp, cp, 0, fm, cm, ndl, dvals)
+    lift_block!(b, E, fm, cm, ndl, fp, cp, 0, dvals); lift_block!(b, E, fm, cm, ndl, fm, cm, ndl, dvals)
+    nothing
+end
+
+"""
+One block of the lift: the trial dofs of `fus` on cell `cu` (local dofs from `su` in `E`) that are Dirichlet, times
+their values, subtracted from the free test rows of `fvs` on cell `cv` (local dofs from `sv`).
+"""
+@inline function lift_block!(b, E, fus::Vector{FieldLayout}, cu::Integer, su::Int, fvs::Vector{FieldLayout}, cv::Integer, sv::Int, dvals)
+    for fu in fus
         dv = dvals[fu.field]
         for jj in 1:fu.nd
-            idu = @inbounds fu.trial_ids[jj, sc]
+            idu = @inbounds fu.trial_ids[jj, cu]
             idu < 0 || continue
             ud = @inbounds dv[-idu]
-            for fv in fields
+            for fv in fvs
                 off = fv.test_off
                 @inbounds for ii in 1:fv.nd
-                    idv = fv.test_ids[ii, sc]
-                    idv > 0 && (b[off+idv] -= entry(E, fu.loc + jj, fv.loc + ii) * ud)
+                    idv = fv.test_ids[ii, cv]
+                    idv > 0 && (b[off+idv] -= entry(E, su + fu.loc + jj, sv + fv.loc + ii) * ud)
                 end
             end
         end
@@ -118,17 +141,21 @@ Compiled operator of the linear problem `a(u, v) = l(v)`, with Gridap's names an
 (write new values into `U` in place with `Gridap.FESpaces.TrialFESpace!(U, g)`, not exported by Gridap, and assemble
 again). The lift is linear in `u_D`: nothing is
 conjugated on complex spaces, also with a `'` on the trial function (`∇(du)'`). `l = nothing`: no load,
-`b = −K_fD u_D`. `assemble_matrix!(A, op)` assembles `K` only and `assemble_vector!(b, op)` the load `l` only (no
-lift, as Gridap's `assemble_vector`). `update(op, a, l)`: new forms of the same structure take the fast path of
-`update` on `KernelOperator`. Real and complex-valued spaces (`vector_type = Vector{ComplexF64}`), one or several
-fields, fields on different subdomains; volume and boundary integrals, the linear-map, factorised and uniform-cell
-paths of the Jacobian, threads. The vector costs the load and, on the cells with Dirichlet dofs, one product of
+`b = −K_fD u_D`. `a = nothing`: a load-only operator (no matrix, no pattern), for `assemble_vector!`.
+`assemble_matrix!(A, op)` assembles `K` only and `assemble_vector!(b, op)` the load `l` only (no lift, as Gridap's
+`assemble_vector`). `update(op, a, l)`: new forms of the same structure take the fast path of `update` on
+`KernelOperator`; `update(op, l)`: a new load only, `a` not read again (see `update`). Real and complex-valued spaces
+(`vector_type = Vector{ComplexF64}`), one or several fields, fields on different subdomains; volume, boundary, skeleton
+and interface integrals (the lift of a facet matrix covers its four blocks, plus and minus sides as trial and as test),
+H(div) fields (the lift runs on the matrix with the dof signs applied), the linear-map, factorised and uniform-cell
+paths of the Jacobian, threads. Parts of `a` or `l` that the engine cannot compile (hybrid fallback, or spaces it does
+not support) are assembled by Gridap on their triangulations with Gridap's own lift (`collect_cell_matrix_and_vector`),
+so nothing is counted twice. The vector costs the load and, on the cells and facets with Dirichlet dofs, one product of
 their element matrix already computed for `A`. A repeated `assemble_matrix_and_vector!` with one thread allocates
-nothing when the auxiliary data is evaluated by the engine.
+nothing when the auxiliary data is evaluated by the engine and nothing is assembled by Gridap.
 
-Not available yet (clear errors): skeleton and interface integrals in `a` (they may be in `l`), parts of `a` or `l`
-assembled by Gridap (hybrid fallback, unsupported spaces), H(div) fields and `jacobian = :matrixfree` (the keyword only
-gives that error).
+`jacobian = :matrixfree` is an error: the lift needs the Dirichlet columns of the matrix. For a matrix-free solve
+use a `KernelOperator` of the residual `a(u, v) − l(v)` with `jacobian = :matrixfree` (real spaces).
 
 Not reentrant, as `KernelOperator`: the same operator, or two operators derived from it by `update` (they share the
 element buffers and the lift), must not be assembled from two tasks at the same time (each assembly is threaded
@@ -150,29 +177,13 @@ end
 function AffineKernelOperator(a, l, U::FESpace, V::FESpace; nthreads::Int=Threads.nthreads(), linear_maps::Bool=true,
                               cache_aux::Bool=false, jacobian::Symbol=:assembled)
     jacobian === :assembled ||
-        throw(ArgumentError("HyperFEMKernels: AffineKernelOperator assembles its matrix (jacobian = :assembled); a matrix-free " *
-                            "affine operator is not available yet (got jacobian = :$jacobian)"))
+        throw(ArgumentError("HyperFEMKernels: AffineKernelOperator assembles its matrix (jacobian = :assembled; got :$jacobian): " *
+                            "the Dirichlet lift needs the matrix. For a matrix-free solve use " *
+                            "KernelOperator((u, v) -> a(u, v) - l(v), (u, du, v) -> a(du, v), U, V; jacobian = :matrixfree)"))
     op = KernelOperator(AffineResidual(l), AffineJacobian(a), U, V; nthreads, cache_aux, linear_maps)
-    check_affine(op)
     x0 = zero_initial_guess(op)
     masks = dirichlet_masks(op.regions)
     AffineKernelOperator(a, l, op, x0, masks, DirichletLift(similar(x0, 0), masks))
-end
-
-"The parts of `op` that the affine assembly does not lift yet: an `ArgumentError` naming them."
-function check_affine(op::KernelOperator)
-    pre = "HyperFEMKernels: AffineKernelOperator does not support yet "
-    isempty(op.regions) &&
-        throw(ArgumentError(pre * "spaces the engine cannot compile (the whole form would be assembled by Gridap: " *
-                            "$(join(op.fallback.jwhy, "; "))); use Gridap's AffineFEOperator"))
-    if !isempty(op.fallback.rtrians) || !isempty(op.fallback.jtrians)
-        why = join(unique(vcat(op.fallback.jwhy, op.fallback.rwhy)), "; ")
-        throw(ArgumentError(pre * "parts of the form assembled by Gridap (hybrid fallback: $why)"))
-    end
-    any(g -> g isa SkeletonGroup, op.jgroups) &&
-        throw(ArgumentError(pre * "skeleton or interface integrals in the bilinear form `a` (in the load `l` they are supported)"))
-    op.signed && throw(ArgumentError(pre * "H(div) fields (dof signs)"))
-    nothing
 end
 
 """
@@ -183,12 +194,31 @@ previous ones (another coefficient, frequency or load), a new compilation otherw
 """
 function update(op::AffineKernelOperator, a, l)
     kop = update(op.op, AffineResidual(l), AffineJacobian(a))
-    check_affine(kop)
     AffineKernelOperator(a, l, kop, op.x0, op.masks, op.lift)    # regions (and masks) are kept by `update`
 end
 
+"""
+    update(op::AffineKernelOperator, l) -> AffineKernelOperator
+
+The operator of a new load `l` with the same bilinear form, which is not read again: its groups, linear maps, matrices
+of the uniform cells, sparsity pattern and lift are kept (a value changed inside `a` needs `update(op, a, l)`). The
+load takes the fast path when it has the structure of the previous one; a load of another structure compiles only its
+own groups. The results are those of `update(op, a, l)`, bit for bit. When only data read by the load changes in
+place (the values of an FE function, the Dirichlet values of `U`, a `CellState`), no `update` is needed:
+`assemble_vector!(b, op)` reads them at every call, without allocating.
+"""
+function update(op::AffineKernelOperator, l)
+    kop = update_residual(op.op, AffineResidual(l))
+    AffineKernelOperator(op.a, l, kop, op.x0, op.masks, op.lift)
+end
+
+"A load-only operator (`a = nothing`) has no matrix: an `ArgumentError` for the calls that need one."
+check_matrix_form(op::AffineKernelOperator) = op.a === nothing &&
+    throw(ArgumentError("HyperFEMKernels: this AffineKernelOperator has no bilinear form (a = nothing): only assemble_vector! is available"))
+
 "`(A, b)`: the sparse matrix (pattern of `a`) and the vector of `op`, of its value type (`Float64` or `ComplexF64`)."
-Algebra.allocate_matrix_and_vector(op::AffineKernelOperator) = (allocate_jacobian(op.op, op.x0), allocate_residual(op.op, op.x0))
+Algebra.allocate_matrix_and_vector(op::AffineKernelOperator) =
+    (check_matrix_form(op); (allocate_jacobian(op.op, op.x0), allocate_residual(op.op, op.x0)))
 
 """
     assemble_matrix_and_vector!(A, b, op::AffineKernelOperator) -> (A, b)
@@ -197,21 +227,38 @@ Algebra.allocate_matrix_and_vector(op::AffineKernelOperator) = (allocate_jacobia
 """
 function FESpaces.assemble_matrix_and_vector!(A::SparseMatrixCSC, b::AbstractVector, op::AffineKernelOperator)
     kop, x = op.op, op.x0
+    check_matrix_form(op)
     check_assembly_types(kop, b, x)
     build_pattern!(kop)
     check_matrix(A, kop.pattern)
     check_assembly_types(kop, A, x)
     dvals = refresh_dirichlet_values!(kop)                 # once, for the load and the lift
     fill!(b, 0.0)
-    for g in kop.rgroups                                   # the load l (zero without one): `residual!` without a fallback,
-        run_cells!(Val(:res), b, nothing, kop, g, x, dvals)   # which `check_affine` refuses
+    for g in kop.rgroups                                   # the compiled load l (zero without one)
+        run_cells!(Val(:res), b, nothing, kop, g, x, dvals)
     end
     fill!(nonzeros(A), 0.0)
     lift = lift_for(op, b)
     for g in kop.jgroups
         run_cells!(Val(:jac), lift, nonzeros(A), kop, g, x, dvals)
     end
+    fallback_affine!(A, b, op)
     (A, b)
+end
+
+"""
+The parts of `a` and `l` assembled by Gridap (hybrid fallback, or the whole forms on spaces the engine does not
+compile), each restricted to its own triangulations, with Gridap's lift (`zero(U)`: the Dirichlet values at the call).
+"""
+function fallback_affine!(A, b, op::AffineKernelOperator)
+    fb, U, V = op.op.fallback, op.op.U, op.op.V
+    isempty(fb.rtrians) && isempty(fb.jtrians) && return nothing
+    bump!(:fallback_assemblies)
+    v = get_fe_basis(V)
+    am = op.a === nothing || isempty(fb.jtrians) ? DomainContribution() : restrict(op.a(get_trial_fe_basis(U), v), fb.jtrians)
+    lv = op.l === nothing || isempty(fb.rtrians) ? DomainContribution() : restrict(op.l(v), fb.rtrians)
+    assemble_matrix_and_vector_add!(A, b, fb.assem, collect_cell_matrix_and_vector(U, V, am, lv, zero(U)))
+    nothing
 end
 "The lift of `op` writing into `b` (the operator's own one when `b` has its type: no allocation)."
 lift_for(op::AffineKernelOperator, b::AbstractVector) = lift_for(op.lift, b)
@@ -223,7 +270,7 @@ lift_for(lift::DirichletLift, b::AbstractVector) = DirichletLift(b, lift.masks)
 
 The matrix `K` of `a` only.
 """
-FESpaces.assemble_matrix!(A::SparseMatrixCSC, op::AffineKernelOperator) = jacobian!(A, op.op, op.x0)
+FESpaces.assemble_matrix!(A::SparseMatrixCSC, op::AffineKernelOperator) = (check_matrix_form(op); jacobian!(A, op.op, op.x0))
 
 """
     assemble_vector!(b, op::AffineKernelOperator) -> b
@@ -241,7 +288,7 @@ same_pattern(op::AffineKernelOperator, previous) = previous isa AffineKernelOper
 forms(op::AffineKernelOperator) = (op.a, op.l)
 
 function Base.show(io::IO, op::AffineKernelOperator)
-    print(io, "AffineKernelOperator(", op.l === nothing ? "no load" : "with a load", ", ")
+    print(io, "AffineKernelOperator(", op.a === nothing ? "no bilinear form, " : "", op.l === nothing ? "no load" : "with a load", ", ")
     show(io, op.op)
     print(io, ")")
 end

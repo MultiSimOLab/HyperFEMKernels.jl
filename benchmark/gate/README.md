@@ -66,8 +66,11 @@ with those interfaces; and a frequency sweep with those
 interfaces (`update` with another wavenumber and the Jacobian, against a new Gridap operator) (group `subdomains`; a
 base without regions assembles them with Gridap); linear systems with `AffineKernelOperator` (matrix and vector of
 `assemble_matrix_and_vector!` against Gridap's affine assembly): real elasticity Q1 40³ and complex Helmholtz Q2 16³ with
-complex Dirichlet and Robin data (group `affine`; a base without `AffineKernelOperator` assembles the same system
-with a `KernelOperator` of `a − l`, `b = −r(0)`). Both
+complex Dirichlet and Robin data, and a Q2 2D 120² system with a skeleton term in `a` (`affine/skeleton`) (group
+`affine`; a base without `AffineKernelOperator`, or whose operator refuses skeleton terms, assembles the same system
+with a `KernelOperator` of `a − l`, `b = −r(0)`), and a new load with the same bilinear form on the elasticity problem,
+`update(op, l)` + `assemble_vector!` against Gridap's `assemble_vector!` (`affine/load`; a base without
+`update(op, l)` calls `update(op, a, l)`). Both
 processes load the cases from the branch, so that they solve the same problems.
 
 ## How it measures

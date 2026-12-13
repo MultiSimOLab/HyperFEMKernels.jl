@@ -46,13 +46,17 @@ end
     end
 end
 
-@testset "affine operators: no allocations in assemble_matrix_and_vector! (1 thread), uniform and general cells" begin
+@testset "affine operators: no allocations in assemble_matrix_and_vector! (1 thread), uniform and general cells, skeletons" begin
     p2, p3, pc = poisson_2d(; order=2), elasticity_3d(), coupled_3d()
     mc = CartesianDiscreteModel((0, 1, 0, 1), (4, 4))
     dΩc = Measure(Triangulation(mc), 4); dΓc = Measure(BoundaryTriangulation(mc; tags=[2, 4, 6, 8]), 4)
     Vc = TestFESpace(mc, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=[1, 3, 7], vector_type=Vector{ComplexF64})
     Uc = TrialFESpace(Vc, x -> (1.0 + 0.5im) * x[2])
-    cases = [((u, v) -> ∫(∇(v) ⋅ ∇(u))p2.dΩ, v -> ∫(2.0 * v)p2.dΩ, p2.U, p2.V),
+    dΛ2 = Measure(SkeletonTriangulation(p2.model), 4); dΛc = Measure(SkeletonTriangulation(mc), 4)
+    cases = [((u, v) -> ∫(∇(v) ⋅ ∇(u))p2.dΩ + ∫(0.5 * (jump(∇(v)) ⋅ jump(∇(u))) + 0.2 * mean(v) * jump(u))dΛ2,   # skeleton in a
+              v -> ∫(2.0 * v)p2.dΩ, p2.U, p2.V),
+             ((u, v) -> ∫(∇(v) ⋅ ∇(u) - (30.0 - 1.0im) * (v * u))dΩc + ∫((0.5 - 0.1im) * (jump(∇(v)) ⋅ jump(∇(u))))dΛc,
+              v -> ∫(1.0im * v)dΩc, Uc, Vc),((u, v) -> ∫(∇(v) ⋅ ∇(u))p2.dΩ, v -> ∫(2.0 * v)p2.dΩ, p2.U, p2.V),
              ((u, v) -> ∫(∇(v) ⊙ ∇(u) + 2.0 * (tr(∇(u)) * tr(∇(v))))p3.dΩ, v -> ∫(VectorValue(0.0, 0.0, -1.0) ⋅ v)p3.dΩ, p3.U, p3.V),
              (((u, φ), (v, vφ)) -> ∫(∇(v) ⊙ ∇(u) + 0.3 * φ * tr(∇(v)) + ∇(vφ) ⋅ ∇(φ) + 0.3 * vφ * tr(∇(u)))pc.dΩ,
               ((v, vφ),) -> ∫(vφ)pc.dΩ, pc.U, pc.V),
