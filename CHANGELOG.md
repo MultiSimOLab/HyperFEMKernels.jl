@@ -40,6 +40,10 @@
   `l = nothing`. Zero allocations per assembly with one thread. Skeleton, interface and H(div) terms and parts assembled
   by Gridap: see the entry above. On real problems `b` differs from `−r(0)` by
   round-off only (~1e-15 relative). `jacobian!` and `residual!` are unchanged.
+- **CI: the extended tests run in two jobs.** `HFK_TEST_GROUP=extended` now ends at `test_block_pattern.jl` and the
+  new group `extended2` holds the files after it (factorised Jacobians, performance invariants, uniform groups, complex
+  spaces, affine operators and files appended later); `all` still runs every file once. The single extended job took
+  37–80 min and reached the 90-min limit in one combination of almost every run since 0.3.0.
 
 ## 0.3.0
 
