@@ -1019,6 +1019,45 @@ function update(op::KernelOperator, res, jac)
     newop
 end
 
+"""
+    update_residual(op, res) -> KernelOperator
+
+`op` with another residual `res` and the same Jacobian, which is not read again: its groups, the sparsity pattern and
+the facet data of its skeletons are kept. The residual takes the fast path of `update` (rebind) when it has the
+structure of the previous one; otherwise only the residual groups are compiled again. Used by `update(op, l)` of
+`AffineKernelOperator` (a new load).
+"""
+function update_residual(op::KernelOperator, res)
+    isempty(op.regions) && return update(op, res, op.jac)   # assembled entirely by Gridap
+    rforms, rfb = capture(res, probes(op.U, :unknown), probes(op.V, :test))
+    check_form_models(rforms, field_spaces(op.U))
+    rsig = signature(rforms, rfb)
+    rgroups = nothing
+    if rsig == op.rsig
+        try
+            rgroups = rebind_groups(op.rgroups, rforms)
+            bump!(:update_fast)
+        catch err
+            err isa StructureChanged || rethrow()
+        end
+    end
+    fb, skel = op.fallback, op.skel
+    if rgroups === nothing
+        bump!(:update_full)
+        check_value_types(field_spaces(op.U), field_spaces(op.V), rforms, Form[], op.jacobian, op.signed)
+        check_slots(rforms, Form[])
+        D = num_point_dims(get_triangulation(field_spaces(op.U)[1]))
+        skel = jacobian_skeletons(op.skel, op.jgroups)       # a new vector with the facet data (positions) of the Jacobian
+        rgroups = compile_groups(rforms, op.U, Tuple(fl.loc for fl in op.fields), D, op.colors, vcat(op.rgroups, op.jgroups);
+                                 linear_maps=op.linear_maps, fallback=rfb, skel, previous_skel=op.skel, fields=op.fields,
+                                 nrows=sum(num_free_dofs, field_spaces(op.V)), ndl=op.ndl, regions=op.regions, rmap=op.rmap)
+        fb = Fallback(Any[t for (t, _) in rfb], op.fallback.jtrians, op.fallback.assem, String[w for (_, w) in rfb], op.fallback.jwhy)
+    end
+    warn_fallback("residual", rfb)
+    KernelOperator(res, op.jac, op.U, op.V, op.fields, op.ndl, op.regions, op.rmap, rgroups, op.jgroups, op.pattern, op.colors, op.nthreads,
+                   op.cache_aux, op.linear_maps, fb, skel, op.signed, op.jacobian, rsig, op.jsig, op.dvals)
+end
+
 # ---------------------------------------------------------------------------------------------
 # Sparsity pattern and nonzero positions
 

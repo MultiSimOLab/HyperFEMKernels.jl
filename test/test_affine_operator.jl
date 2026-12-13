@@ -4,7 +4,9 @@
 # subdomain, volume and boundary integrals, a `∇(u)'` form with complex Dirichlet values (where −r(0) of the residual
 # conjugates them and the lift must not), 1 and 4 threads (tasks forced), `update` on the fast path, Dirichlet values
 # changed in place, `l = nothing`, a skeleton term in `l`, a factorised Jacobian, Dirichlet values on the second
-# field with absent blocks, a vector that is a `view`, and the clear errors. No allocations: test_perf_invariants.jl.
+# field with absent blocks, a vector that is a `view`; skeleton and interface terms in `a` (real and complex), H(div)
+# fields, parts assembled by Gridap, `update(op, l)` (bit-identical to `update(op, a, l)`), `a = nothing`, and the
+# matrix-free error. No allocations: test_perf_invariants.jl.
 
 "Matrix and vector of Gridap's `AffineFEOperator` (`l = nothing`: a zero load)."
 function gridap_affine(a, l, U, V, dΩ)
@@ -225,32 +227,194 @@ function affine_error(f)
     end
     err isa ArgumentError ? err.msg : "no ArgumentError: $(repr(err))"
 end
+"`f()` with the warnings of the hybrid fallback silenced."
+quietly(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+nskel(op) = count(g -> g isa HK.SkeletonGroup, op.op.jgroups)
+
+@testset "skeleton terms in a: CG with jumps, a non-symmetric term, P1/P2, quadrilaterals and triangles, 1 and 4 threads" begin
+    for order in (1, 2), simplex in (false, true)
+        model = CartesianDiscreteModel((0, 1, 0, 1), (7, 6)); simplex && (model = simplexify(model))
+        Ω = Triangulation(model); dΩ = Measure(Ω, 2order); dΛ = Measure(SkeletonTriangulation(model), 2order)
+        V = TestFESpace(model, ReferenceFE(lagrangian, Float64, order); dirichlet_tags="boundary")
+        U = TrialFESpace(V, x -> x[1] + 2x[2]^2)
+        a(u, v) = ∫(∇(v) ⋅ ∇(u))dΩ + ∫(0.7 * (jump(∇(v)) ⋅ jump(∇(u))) + 0.2 * mean(v) * (jump(∇(u)) ⋅ VectorValue(1.0, 2.0)))dΛ
+        l(v) = ∫(2.0 * v)dΩ
+        ref = affine_ref(a, l, U, V, dΩ)
+        for nthreads in (1, 4)
+            op = AffineKernelOperator(a, l, U, V; nthreads)
+            @test nskel(op) > 0
+            for uniform in (true, false)
+                @test affine_ok(with_switches(() -> affine_diffs(op, ref); uniform, tasks=nthreads > 1))
+            end
+        end
+    end
+    # the symmetric interior-penalty form of common.jl, and `update` towards a skeleton term in `a` (an error before)
+    s = ip_poisson(; order=2)
+    ai(u, v) = s.jac(u, u, v); li(v) = ∫(v)s.p.dΩ
+    opu = AffineKernelOperator((u, v) -> ∫(∇(v) ⋅ ∇(u))s.p.dΩ, li, s.p.U, s.p.V)
+    op = update(opu, ai, li)
+    @test nskel(op) > 0 && affine_ok(affine_diffs(op, affine_ref(ai, li, s.p.U, s.p.V, s.p.dΩ)))
+    # complex: Helmholtz with a complex jump penalty and complex Dirichlet values
+    h = affine_helmholtz()
+    dΛc = Measure(SkeletonTriangulation(h.model), 6)
+    ac(p, q) = h.a(p, q) + ∫((0.3 - 0.2im) * (jump(∇(q)) ⋅ jump(∇(p))) + 0.1im * mean(q) * (jump(∇(p)) ⋅ VectorValue(1.0, 0.5)))dΛc
+    refc = affine_ref(ac, h.l, h.U, h.V, h.dΩ)
+    for nthreads in (1, 4)
+        op = AffineKernelOperator(ac, h.l, h.U, h.V; nthreads)
+        @test nskel(op) > 0 && eltype(op.x0) == ComplexF64
+        @test affine_ok(with_switches(() -> affine_diffs(op, refc); tasks=nthreads > 1))
+    end
+end
+
+@testset "interface between two regions in a: Dirichlet values on both sides, real and complex, 1 and 4 threads" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1), (6, 5))
+    Ω1 = Triangulation(model, collect(1:12)); Ω2 = Triangulation(model, collect(13:30))   # bottom two rows, the rest
+    dΩ1 = Measure(Ω1, 4); dΩ2 = Measure(Ω2, 4)
+    # one interface object per kind of block: Gridap cannot add multi-field skeleton contributions of the plus-plus,
+    # minus-minus and cross blocks on the same triangulation
+    dΓi, dΓp, dΓm = (Measure(InterfaceTriangulation(Ω1, Ω2), 4) for _ in 1:3)
+    for T in (Float64, ComplexF64)
+        c = T === Float64 ? 1.0 : 1.0 - 0.4im
+        V1 = TestFESpace(Ω1, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=[7], vector_type=Vector{T})   # left edge
+        V2 = TestFESpace(Ω2, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=[8], vector_type=Vector{T})   # right edge
+        X = MultiFieldFESpace([TrialFESpace(V1, x -> c * (1.0 + x[2])), TrialFESpace(V2, x -> c * (2.0 - x[2]^2))])
+        Y = MultiFieldFESpace([V1, V2])
+        a((u, p), (v, q)) = ∫(c * (∇(v) ⋅ ∇(u)))dΩ1 + ∫(c * (∇(q) ⋅ ∇(p)) + c * (q * p))dΩ2 +
+                            ∫(c * (v.⁺ * p.⁻) + (0.5c) * (q.⁻ * u.⁺))dΓi + ∫((2c) * (v.⁺ * u.⁺))dΓp + ∫(c * (q.⁻ * p.⁻))dΓm
+        l((v, q)) = ∫(c * v)dΩ1 + ∫((2c) * q)dΩ2
+        ref = affine_ref(a, l, X, Y, dΩ1)
+        for nthreads in (1, 4)
+            op = AffineKernelOperator(a, l, X, Y; nthreads)
+            @test length(op.op.regions) == 2 && nskel(op) > 0
+            @test affine_ok(with_switches(() -> affine_diffs(op, ref); tasks=nthreads > 1))
+        end
+    end
+end
+
+@testset "H(div): Darcy RT0/RT1 with a non-zero normal flux, RT with a Lagrangian field, Dirichlet values on both" begin
+    for order in (0, 1)
+        model = simplexify(CartesianDiscreteModel((0, 1, 0, 1), (6, 5)))
+        Ω = Triangulation(model); dΩ = Measure(Ω, 2order + 2)
+        Vq = TestFESpace(model, ReferenceFE(raviart_thomas, Float64, order); conformity=:Hdiv, dirichlet_tags=[5, 6])
+        Vp = TestFESpace(model, ReferenceFE(lagrangian, Float64, order); conformity=:L2)
+        Y = MultiFieldFESpace([Vq, Vp])
+        X = MultiFieldFESpace([TrialFESpace(Vq, x -> VectorValue(0.3 + x[1], 1.0 - 2x[2])), TrialFESpace(Vp)])
+        a((q, p), (v, w)) = ∫(1.7 * (v ⋅ q) - (∇ ⋅ v) * p + w * (∇ ⋅ q))dΩ
+        l((v, w)) = ∫(0.4 * w)dΩ
+        ref = affine_ref(a, l, X, Y, dΩ)
+        for nthreads in (1, 4)
+            op = AffineKernelOperator(a, l, X, Y; nthreads)
+            @test op.op.signed && isempty(op.op.fallback.jtrians)
+            @test affine_ok(with_switches(() -> affine_diffs(op, ref); tasks=nthreads > 1))
+        end
+        # a Lagrangian field u with Dirichlet values coupled to the flux through its divergence
+        Vu = TestFESpace(model, ReferenceFE(lagrangian, Float64, order + 1); dirichlet_tags=[7, 8])
+        Y2 = MultiFieldFESpace([Vu, Vq])
+        X2 = MultiFieldFESpace([TrialFESpace(Vu, x -> 1.0 + x[1] * x[2]), TrialFESpace(Vq, x -> VectorValue(0.3 + x[1], 1.0 - 2x[2]))])
+        a2((u, q), (v, w)) = ∫(∇(v) ⋅ ∇(u) + w ⋅ q + (∇ ⋅ w) * u + 0.5 * (v * (∇ ⋅ q)))dΩ
+        l2((v, w)) = ∫(v)dΩ
+        ref2 = affine_ref(a2, l2, X2, Y2, dΩ)
+        op = AffineKernelOperator(a2, l2, X2, Y2)
+        @test op.op.signed && affine_ok(affine_diffs(op, ref2))
+    end
+end
+
+@testset "parts assembled by Gridap: part of a, the whole a, the load only, unsupported spaces" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1), (6, 5))
+    Ω = Triangulation(model); dΩ = Measure(Ω, 4); Ω1 = Triangulation(model, collect(1:15)); dΩ1 = Measure(Ω1, 4)
+    Γ = BoundaryTriangulation(model); dΓ = Measure(Γ, 4)
+    V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=[1, 2, 5, 7])
+    U = TrialFESpace(V, x -> x[1] + 2x[2]^2)
+    kh = interpolate(x -> 1 + x[1], V)
+    a1(u, v) = ∫(∇(v) ⋅ ∇(u))dΩ + ∫(∇(v) ⋅ ∇(u * kh))dΩ1            # ∇ of a product: assembled by Gridap
+    l1(v) = ∫(2.0 * v)dΩ + ∫(0.5 * v)dΓ
+    l2(v) = ∫(2.0 * v)dΩ + ∫(0.5 * v)dΩ1                             # a compiled load on the fallback triangulation of `a`
+    a3(u, v) = u isa HK.ProbeField ? error("not on probes") : ∫(∇(v) ⋅ ∇(u))dΩ
+    l4(v) = v isa HK.ProbeField ? error("not on probes") : ∫(2.0 * v)dΩ
+    a4(u, v) = ∫(∇(v) ⋅ ∇(u))dΩ
+    for (a, l, nj, nr) in ((a1, l1, 1, 0), (a1, l2, 1, 0), (a3, l1, 1, 0), (a4, l4, 0, 1), (a3, nothing, 1, 0))
+        ref = affine_ref(a, l, U, V, dΩ)
+        for nthreads in (1, 4)
+            op = quietly(() -> AffineKernelOperator(a, l, U, V; nthreads))
+            @test length(op.op.fallback.jtrians) == nj && length(op.op.fallback.rtrians) == nr
+            @test affine_ok(with_switches(() -> affine_diffs(op, ref); tasks=nthreads > 1))
+        end
+    end
+    # spaces the engine does not compile (RT on Cartesian quadrilaterals): the whole operator by Gridap
+    Vq = TestFESpace(model, ReferenceFE(raviart_thomas, Float64, 0); conformity=:Hdiv, dirichlet_tags=[5, 6])
+    Vp = TestFESpace(model, ReferenceFE(lagrangian, Float64, 0); conformity=:L2)
+    Y = MultiFieldFESpace([Vq, Vp]); X = MultiFieldFESpace([TrialFESpace(Vq, x -> VectorValue(0.3 + x[1], 1.0 - 2x[2])), TrialFESpace(Vp)])
+    ad((q, p), (v, w)) = ∫(1.7 * (v ⋅ q) - (∇ ⋅ v) * p + w * (∇ ⋅ q))dΩ
+    ld((v, w)) = ∫(0.4 * w)dΩ
+    op = quietly(() -> AffineKernelOperator(ad, ld, X, Y))
+    @test !isempty(op.op.fallback.jtrians) && affine_ok(affine_diffs(op, affine_ref(ad, ld, X, Y, dΩ)))
+    @test affine_ok(affine_diffs(quietly(() -> update(op, ad, ld)), affine_ref(ad, ld, X, Y, dΩ)))
+end
+
+"Bytes of `update(op, args...)` (after a first call)."
+update_bytes(op, args...) = (update(op, args...); @allocated update(op, args...))
+"Bytes of `assemble_vector!(b, op)` (after a first call)."
+vector_bytes(b, op) = (assemble_vector!(b, op); @allocated assemble_vector!(b, op))
+"Matrix and vector of `op` assembled into new arrays."
+assembled(op) = assemble_matrix_and_vector!(allocate_matrix_and_vector(op)..., op)
+
+@testset "update(op, l): a new load, a not read again, bit-identical to update(op, a, l); data changed in place; a = nothing" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1), (8, 7))
+    Ω = Triangulation(model); dΩ = Measure(Ω, 4); Λ = SkeletonTriangulation(model); dΛ = Measure(Λ, 4)
+    Γ = BoundaryTriangulation(model; tags=[6]); dΓ = Measure(Γ, 4)
+    V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=[5, 7, 8])
+    U = TrialFESpace(V, x -> x[1] + 2x[2])
+    fh = interpolate(x -> sin(x[1]) * x[2], V)
+    calls = Ref(0)
+    a(u, v) = (calls[] += 1; ∫(∇(v) ⋅ ∇(u))dΩ + ∫(0.5 * (jump(∇(v)) ⋅ jump(∇(u))))dΛ)
+    mkl(c) = v -> ∫(c * fh * v)dΩ
+    op = AffineKernelOperator(a, mkl(1.0), U, V; nthreads=1)
+    A, b = allocate_matrix_and_vector(op)
+    for (l, path) in ((mkl(2.0), :update_fast),                                   # the same structure
+                      (v -> ∫(2.0 * v)dΩ + ∫(0.3 * v)dΓ, :update_full),           # another structure, a new boundary
+                      (v -> ∫(v)dΩ + ∫(0.3 * mean(v))dΛ, :update_full))           # a skeleton the Jacobian already has
+        calls[] = 0
+        HK.reset_counters!()
+        op1 = update(op, l)
+        c = HK.counters()
+        @test calls[] == 0 && getfield(c, path) == 1 && c.patterns_built == 0
+        @test op1.op.jgroups === op.op.jgroups && op1.op.pattern === op.op.pattern && nskel(op1) == nskel(op)
+        @test all(sd -> any(t -> t === sd, op1.op.skel), HK.jacobian_skeletons(op.op.skel, op.op.jgroups))
+        op2 = update(op, a, l)
+        A1, b1 = assembled(op1); A2, b2 = assembled(op2)
+        @test nonzeros(A1) == nonzeros(A2) && b1 == b2                       # bit for bit
+        bl1, bl2 = similar(b), similar(b)
+        @test assemble_vector!(bl1, op1) == assemble_vector!(bl2, op2)
+        assemble_matrix_and_vector!(A, b, op1)                               # the matrices allocated for `op`
+        Ag, bg = gridap_affine(a, l, U, V, dΩ)
+        @test reldiff(A, Ag) < TOL && reldiff(b, bg) < TOL
+        @test update_bytes(op, l) < update_bytes(op, a, l)
+    end
+    # data changed in place (the values of fh, the Dirichlet values of U): read by the next assembly, no update
+    op1 = update(op, mkl(2.0))
+    get_free_dof_values(fh) .*= 3.0
+    TrialFESpace!(U, x -> 1.0 - x[1] * x[2])
+    @test reldiff(assemble_vector!(similar(b), op1), assemble_vector(mkl(2.0), V)) < TOL
+    @test reldiff(assemble_matrix_and_vector!(A, b, op1)[2], gridap_affine(a, mkl(2.0), U, V, dΩ)[2]) < TOL
+    @test vector_bytes(b, op1) == 0
+    # a = nothing: a load-only operator (no matrix)
+    for l in (mkl(1.0), v -> ∫(v)dΩ + ∫(0.3 * mean(v))dΛ)
+        ol = AffineKernelOperator(nothing, l, V, V; nthreads=1)
+        @test isempty(ol.op.jgroups) && nnz(HK.sparsity_pattern(ol)) == 0
+        bl = zeros(num_free_dofs(V))
+        @test reldiff(assemble_vector!(bl, ol), assemble_vector(l, V)) < TOL
+        o2 = update(ol, mkl(4.0))
+        @test reldiff(assemble_vector!(bl, o2), assemble_vector(mkl(4.0), V)) < TOL
+        @test vector_bytes(bl, o2) == 0
+        @test occursin("no bilinear form", affine_error(() -> allocate_matrix_and_vector(ol)))
+        @test occursin("no bilinear form", affine_error(() -> assemble_matrix!(A, ol)))
+        @test occursin("no bilinear form", affine_error(() -> assemble_matrix_and_vector!(A, b, ol)))
+    end
+end
 
 @testset "clear errors" begin
-    # what is not lifted yet: skeleton integrals in `a`, parts assembled by Gridap, matrix-free, H(div)
-    s = ip_poisson()
-    @test occursin("skeleton", affine_error(() -> AffineKernelOperator((u, v) -> s.jac(u, u, v), v -> ∫(v)s.p.dΩ, s.p.U, s.p.V)))
+    # matrix-free: the lift needs the matrix; the message points to a KernelOperator of a − l
     pp = poisson_2d()
-    @test occursin("matrix-free", affine_error(() -> AffineKernelOperator((u, v) -> ∫(∇(v) ⋅ ∇(u))pp.dΩ, v -> ∫(v)pp.dΩ, pp.U, pp.V;
-                                                                         jacobian=:matrixfree)))
-    afb(u, v) = u isa HK.ProbeField ? error("not on probes") : ∫(∇(v) ⋅ ∇(u))pp.dΩ
-    @test occursin("hybrid fallback", affine_error(() -> AffineKernelOperator(afb, v -> ∫(v)pp.dΩ, pp.U, pp.V)))
-    lfb(v) = v isa HK.ProbeField ? error("not on probes") : ∫(v)pp.dΩ          # a fallback in the load only
-    @test occursin("hybrid fallback", affine_error(() -> AffineKernelOperator((u, v) -> ∫(∇(v) ⋅ ∇(u))pp.dΩ, lfb, pp.U, pp.V)))
-    # `update` towards a form with a skeleton term in `a`
-    opu = AffineKernelOperator((u, v) -> ∫(∇(v) ⋅ ∇(u))s.p.dΩ, v -> ∫(v)s.p.dΩ, s.p.U, s.p.V)
-    @test occursin("skeleton", affine_error(() -> update(opu, (u, v) -> s.jac(u, u, v), v -> ∫(v)s.p.dΩ)))
-    # an interface integral between two regions (fields on different subdomains) in `a`
-    mi = CartesianDiscreteModel((0, 1, 0, 1), (6, 5))
-    Ω1 = Triangulation(mi, collect(1:12)); Ω2 = Triangulation(mi, collect(13:30))
-    dΩ1 = Measure(Ω1, 2); dΩ2 = Measure(Ω2, 2); dΓi = Measure(InterfaceTriangulation(Ω1, Ω2), 2)
-    V1 = TestFESpace(Ω1, ReferenceFE(lagrangian, Float64, 1); dirichlet_tags=[5]); V2 = TestFESpace(Ω2, ReferenceFE(lagrangian, Float64, 1))
-    Xi = MultiFieldFESpace([TrialFESpace(V1, 1.0), TrialFESpace(V2)]); Yi = MultiFieldFESpace([V1, V2])
-    ai((u, p), (v, q)) = ∫(∇(v) ⋅ ∇(u))dΩ1 + ∫(∇(q) ⋅ ∇(p))dΩ2 + ∫(v.⁺ * p.⁻ + q.⁻ * u.⁺)dΓi
-    @test occursin("interface", affine_error(() -> AffineKernelOperator(ai, ((v, q),) -> ∫(v)dΩ1, Xi, Yi)))
-    model = Gridap.Geometry.UnstructuredDiscreteModel(CartesianDiscreteModel((0, 1, 0, 1), (3, 3)))
-    dΩr = Measure(Triangulation(model), 2)
-    Vq = TestFESpace(model, ReferenceFE(raviart_thomas, Float64, 0); conformity=:Hdiv, dirichlet_tags=[5])
-    Uq = TrialFESpace(Vq, VectorValue(0.0, 1.0))
-    @test occursin("H(div)", affine_error(() -> AffineKernelOperator((u, v) -> ∫(u ⋅ v)dΩr, v -> ∫(VectorValue(1.0, 0.0) ⋅ v)dΩr, Uq, Vq)))
+    msg = affine_error(() -> AffineKernelOperator((u, v) -> ∫(∇(v) ⋅ ∇(u))pp.dΩ, v -> ∫(v)pp.dΩ, pp.U, pp.V; jacobian=:matrixfree))
+    @test occursin("matrix-free", msg) && occursin("KernelOperator", msg)
 end

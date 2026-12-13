@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **`AffineKernelOperator`: skeleton and interface integrals in `a`, H(div) fields, parts assembled by Gridap.** The
+  Dirichlet lift of a facet matrix covers its four blocks (plus and minus sides as trial and as test, each with the
+  fields of its region), real and complex; H(div) fields are lifted on the matrix with the dof signs applied; the parts
+  of `a` or `l` assembled by Gridap (hybrid fallback, unsupported spaces) are added with Gridap's own lift on their
+  triangulations (`collect_cell_matrix_and_vector`). These were errors in the first version. `jacobian = :matrixfree`
+  stays an error, whose message points to a `KernelOperator` of `a − l`.
+- **`update(op::AffineKernelOperator, l)`: a new load with the same bilinear form**, which is not read again (groups,
+  pattern and lift kept; a load of another structure compiles only its own groups). Bit-identical to `update(op, a, l)`,
+  with less work. **`AffineKernelOperator(nothing, l, V, V)`**: a load-only operator (`assemble_vector!`, `update(op, l)`;
+  the matrix calls are an `ArgumentError`).
 - **Performance: field tables of multi-component spaces.** `FieldTable` keeps one scalar function per node, but it
   took the gradients and Hessians of every dof of the vector-valued basis from Gridap, whose cost grows as `nc³`
   with the number of components `nc`: the polynomial basis is now evaluated once and only the scalar function of each
@@ -27,8 +37,8 @@
   `u_D`: on complex spaces a `'` on the trial function (`∇(du)'`) no longer conjugates the Dirichlet values, which
   `b = −r(0)` of a `KernelOperator` of `a − l` did. Also `allocate_matrix_and_vector(op)`, `assemble_matrix!(A, op)`,
   `assemble_vector!(b, op)` (the load only, as Gridap's `assemble_vector`), `update(op, a, l)` (fast path) and
-  `l = nothing`. Zero allocations per assembly with one thread. Not yet: skeleton and interface integrals in `a`, parts
-  assembled by Gridap, H(div) fields, matrix-free (clear errors). On real problems `b` differs from `−r(0)` by
+  `l = nothing`. Zero allocations per assembly with one thread. Skeleton, interface and H(div) terms and parts assembled
+  by Gridap: see the entry above. On real problems `b` differs from `−r(0)` by
   round-off only (~1e-15 relative). `jacobian!` and `residual!` are unchanged.
 
 ## 0.3.0
