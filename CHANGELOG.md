@@ -2,17 +2,30 @@
 
 ## Unreleased
 
-- **`AffineKernelOperator`: skeleton and interface integrals in `a`, H(div) fields, parts assembled by Gridap.** The
+## 0.3.1
+
+`AffineKernelOperator` for linear problems as Gridap's `AffineFEOperator`, now with skeleton and interface integrals,
+H(div) fields, parts assembled by Gridap, `update(op, l)` and load-only operators (#109, #112); faster field tables
+for multi-component spaces (#110); threaded residuals with their own minimum work per task (#111); the extended CI
+tests split in two jobs. No breaking changes; changes that can affect users:
+
+- `HFK_WORK_PER_TASK = 0` (or any value ≤ 0) now gives a warning and the default (20000); before, 0 meant a minimum
+  of 1, i.e. as many tasks as possible. The same holds for the new `HFK_RES_WORK_PER_TASK` (default 2000) (#111).
+- Threaded residuals are split into tasks with their own count: small residuals with many dofs per cell no longer
+  spawn tasks, medium meshes split a few more colours (a few KiB more per call from task buffers). Results are
+  bit-identical (#111).
+
+- **`AffineKernelOperator`: skeleton and interface integrals in `a`, H(div) fields, parts assembled by Gridap (#112).** The
   Dirichlet lift of a facet matrix covers its four blocks (plus and minus sides as trial and as test, each with the
   fields of its region), real and complex; H(div) fields are lifted on the matrix with the dof signs applied; the parts
   of `a` or `l` assembled by Gridap (hybrid fallback, unsupported spaces) are added with Gridap's own lift on their
   triangulations (`collect_cell_matrix_and_vector`). These were errors in the first version. `jacobian = :matrixfree`
   stays an error, whose message points to a `KernelOperator` of `a − l`.
-- **`update(op::AffineKernelOperator, l)`: a new load with the same bilinear form**, which is not read again (groups,
+- **`update(op::AffineKernelOperator, l)`: a new load with the same bilinear form (#112)**, which is not read again (groups,
   pattern and lift kept; a load of another structure compiles only its own groups). Bit-identical to `update(op, a, l)`,
   with less work. **`AffineKernelOperator(nothing, l, V, V)`**: a load-only operator (`assemble_vector!`, `update(op, l)`;
   the matrix calls are an `ArgumentError`).
-- **Performance: field tables of multi-component spaces.** `FieldTable` keeps one scalar function per node, but it
+- **Performance: field tables of multi-component spaces (#110).** `FieldTable` keeps one scalar function per node, but it
   took the gradients and Hessians of every dof of the vector-valued basis from Gridap, whose cost grows as `nc³`
   with the number of components `nc`: the polynomial basis is now evaluated once and only the scalar function of each
   node is combined with Gridap's change-of-basis matrix, with the same terms in the same order (one path for any
@@ -20,7 +33,7 @@
   on a Q1 field with 9 components (vector or tensor 3×3), 531 to 2.0 ms on Q2 with 9, 2.5 to 0.19 ms on Q2 vec3, and
   is not slower on scalar fields (Q1 hexahedra 0.048 → 0.017 ms). A table is built once per field and operator;
   the cost was visible in small problems with a tensor field, such as HyperFEM's L2 projection of a stress.
-- **Threaded residuals: their own minimum work per task.** `run_cells!` split a residual pass into tasks with the
+- **Threaded residuals: their own minimum work per task (#111).** `run_cells!` split a residual pass into tasks with the
   Jacobian's count, cells × points × dofs², which overstates the work of an element vector by a factor `ndl`. A
   residual now counts cells × points × dofs per cell, with its own minimum `HFK_RES_WORK_PER_TASK` (default 2000);
   Jacobians, block passes and `KernelFunctional` keep `HFK_WORK_PER_TASK` (20000). Both come from one rule, a task of
@@ -30,7 +43,7 @@
   per call from task buffers in the subdomain cases). Results are bit-identical (cells of one colour share no dofs).
   `HFK_WORK_PER_TASK` and `HFK_RES_WORK_PER_TASK` ≤ 0 now give a warning and the default (`HFK_WORK_PER_TASK = 0`
   gave 1 before).
-- **`AffineKernelOperator(a, l, U, V)`: linear problems as Gridap's `AffineFEOperator`.** `assemble_matrix_and_vector!(A, b, op)`
+- **`AffineKernelOperator(a, l, U, V)`: linear problems as Gridap's `AffineFEOperator` (#109).** `assemble_matrix_and_vector!(A, b, op)`
   assembles `A = K` of `a(du, v)` and `b = l − K_fD u_D` in one pass: the Dirichlet lift is computed with the element
   matrices of the Jacobian, on the cells with Dirichlet trial dofs, before they are scattered (also with one matrix per
   cell shape, complex spaces, linear maps and factorised Jacobians, fields on different subdomains). It is bilinear in
