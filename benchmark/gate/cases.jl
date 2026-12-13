@@ -437,7 +437,9 @@ function affine_load_case!(id, a, mkl, U, V)
     else
         kernel = () -> (c[] = 3.0 - c[]; assemble_vector!(bk, HK.update(op, a, mkl(c[]))))
     end
-    add!(id, :call, gridap, kernel; value=() -> nrm(bk), info=op_info(op.op))
+    # the coefficient alternates between 2 and 1 at every call: the value is read after a call with c = 1, so that it
+    # does not depend on how many calls each process made
+    add!(id, :call, gridap, kernel; value=() -> (c[] = 2.0; kernel(); nrm(bk)), info=op_info(op.op))
 end
 function group_affine()
     # real linear elasticity Q1 40³, non-zero Dirichlet values on two faces (the problem of the design measurements)
