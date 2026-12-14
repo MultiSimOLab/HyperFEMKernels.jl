@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Docs: with several Julia threads, set `OPENBLAS_THREAD_TIMEOUT=20` before starting Julia (user guide); the
+  performance gate sets it in its measuring processes and reports it.
+
 ## 0.3.1
 
 `AffineKernelOperator` for linear problems as Gridap's `AffineFEOperator`, now with skeleton and interface integrals,

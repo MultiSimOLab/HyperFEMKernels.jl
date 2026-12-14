@@ -102,8 +102,11 @@ the Manifests, except HyperFEMKernels itself: checked before measuring).
 
 Calls under 5 ms use a 25 % threshold (their bias between processes reached ~24 % in the A/A runs); a case that
 measures slower without reaching its threshold shows it in the verdict column ("ok (+10 %, under the 25 %
-threshold)"). Their regressions are guarded mainly by the deterministic checks of the test suite. BLAS threads are left at their default (what users get); the report
-gives them.
+threshold)"). Their regressions are guarded mainly by the deterministic checks of the test suite. BLAS threads are left at their default (what users get); every measuring
+process, of main and of the branch, starts with `OPENBLAS_THREAD_TIMEOUT=20` (set by `driver.jl`, whatever the caller's
+environment), the setting the user guide recommends with several threads: without it the OpenBLAS threads keep
+spinning ~0.27 s after each LU and slow the cases that follow. The report gives the BLAS threads and this setting of
+each process.
 
 ## Exceptions
 
