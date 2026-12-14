@@ -374,8 +374,8 @@ gop(res, jac, U, V) = get_algebraic_operator(FEOperator(res, jac, U, V))
             @test norm(bg) > 0
             @test reldiff(nonzeros(Kk), nonzeros(Kg)) < TOL
             @test reldiff(bk, bg) < TOL
-            @test mk.caches.op isa KernelOperator
-            @test isempty(mk.caches.op.fallback.rtrians) && isempty(mk.caches.op.fallback.jtrians)
+            @test mk.caches.op isa AffineKernelOperator
+            @test isempty(mk.caches.op.op.fallback.rtrians) && isempty(mk.caches.op.op.fallback.jtrians)
             xg = solve!(mg; Assembly=false); xk = solve!(mk; Assembly=false)
             @test norm(xg) > 0 && reldiff(xk, xg) < 1e-10
             for m in (mg, mk)
@@ -384,7 +384,7 @@ gop(res, jac, U, V) = get_algebraic_operator(FEOperator(res, jac, U, V))
             xg = copy(solve!(mg; Assembly=true)); xk = copy(solve!(mk; Assembly=true))
             @test reldiff(bk, bg) < TOL && reldiff(nonzeros(Kk), nonzeros(Kg)) < TOL
             @test reldiff(xk, xg) < 1e-10
-            @test mk.caches.op isa KernelOperator
+            @test mk.caches.op isa AffineKernelOperator
 
             # 2. bf only: the matrix, the right-hand side given to solve! and the functor (Assembly=true)
             mg, mk = map((:lazy, :compiled)) do backend
@@ -418,7 +418,7 @@ gop(res, jac, U, V) = get_algebraic_operator(FEOperator(res, jac, U, V))
             @test norm(xg) > 0 && reldiff(xk, xg) < 1e-10
             @test reldiff(nonzeros(mk.caches.K), nonzeros(mg.caches.K)) < TOL
             @test reldiff(mk.caches.b, mg.caches.b) < TOL
-            @test mk.caches.op isa KernelOperator
+            @test mk.caches.op isa AffineKernelOperator
 
             # 3. several linear forms on repeated spaces (load vectors without Dirichlet lift)
             mg, mk = map((:lazy, :compiled)) do backend
