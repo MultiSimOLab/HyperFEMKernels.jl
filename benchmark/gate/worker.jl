@@ -114,7 +114,8 @@ function calib1()
 end
 calib() = minimum(calib1() for _ in 1:3)       # ~30 ms; the minimum of 3 is steadier than one run
 calib()
-say(@sprintf("READY %d %d %d %d", Threads.nthreads(), LinearAlgebra.BLAS.get_num_threads(), round(Int, Sys.maxrss() / 2^20), length(ORDER)))
+say(@sprintf("READY %d %d %d %d %s", Threads.nthreads(), LinearAlgebra.BLAS.get_num_threads(), round(Int, Sys.maxrss() / 2^20), length(ORDER),
+            get(ENV, "OPENBLAS_THREAD_TIMEOUT", "unset")))
 
 const FLIP = Dict{String,Bool}()
 for line in eachline(stdin)

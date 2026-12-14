@@ -37,6 +37,9 @@ const ONLY = split(get(OPT, "--cases", ""), ',', keepempty=false)
 const WANT_GROUPS = !isempty(ONLY) ? unique(filter(!isempty, group_of.(ONLY))) :
                     haskey(OPT, "--groups") ? split(OPT["--groups"], ',') : QUICK ? QUICK_GROUPS : GROUP_NAMES
 const JULIA = Base.julia_cmd()
+# environment of the measuring processes of main and of the branch: OpenBLAS threads sleep 1 ms after a call instead of
+# spinning ~0.27 s and slowing the cases that follow (the setting of the user guide for several threads)
+const WORKER_ENV = ("OPENBLAS_THREAD_TIMEOUT" => "20",)
 bad_groups = setdiff(WANT_GROUPS, GROUP_NAMES)
 bad_ids = filter(id -> group_of(id) == "", ONLY)
 if !isempty(bad_groups) || !isempty(bad_ids)
@@ -98,6 +101,7 @@ mutable struct Worker
     errors::Vector{String}
     blas::Int
     maxrss::Int
+    blas_timeout::String             # OPENBLAS_THREAD_TIMEOUT seen by the process
 end
 "Next protocol line of a measuring process (\"@@ \" marks it; other output of the cases is skipped), or nothing at EOF."
 function protocol_line(p)
@@ -112,10 +116,10 @@ function start_worker(label, nt, groups, tag, only=String[])
     args = ["--groups", join(groups, ',')]
     isempty(only) || append!(args, ["--only", join(only, ',')])
     label == "branch" && INJECT != "0" && append!(args, ["--inject", INJECT])
-    cmd = `$JULIA --startup-file=no -t $nt --project=$(ENVS[label]) $(joinpath(@__DIR__, "worker.jl")) $args`
+    cmd = addenv(`$JULIA --startup-file=no -t $nt --project=$(ENVS[label]) $(joinpath(@__DIR__, "worker.jl")) $args`, WORKER_ENV...)
     p = open(pipeline(cmd; stderr=joinpath(OUT, "logs", "$(tag)_$(label).err")), "r+")
     pid = getpid(p); push!(OURS, pid)
-    w = Worker(label, p, pid, Dict{String,Any}(), "", Tuple{String,String,Float64}[], String[], -1, -1)
+    w = Worker(label, p, pid, Dict{String,Any}(), "", Tuple{String,String,Float64}[], String[], -1, -1, "-")
     t0 = time()
     while true
         l = protocol_line(p)
@@ -131,7 +135,7 @@ function start_worker(label, nt, groups, tag, only=String[])
         elseif f[1] == "ERROR"
             push!(w.errors, join(f[2:end], " ")); logmsg("$label: ERROR $(join(f[2:end], " "))")
         elseif f[1] == "READY"
-            w.blas = parse(Int, f[3]); w.maxrss = parse(Int, f[4])
+            w.blas = parse(Int, f[3]); w.maxrss = parse(Int, f[4]); length(f) >= 6 && (w.blas_timeout = f[6])
             logmsg(@sprintf("%s (%d threads) ready: %d cases, %.0f s, %d MiB", label, nt, parse(Int, f[5]), time() - t0, w.maxrss))
             return w
         end
@@ -383,7 +387,7 @@ function report(results, errors, meta, minutes)
     nkept = count(r -> r.accepted_noisy, ROUNDLOG); nrep = sum(r -> r.attempts - 1, ROUNDLOG; init=0)
     println(io, "Rounds repeated for calibration drift > 10 % or other CPU ≥ 1 core: $nrep; kept noisy after 4 attempts: $nkept.")
     for ((nt, p, l), w) in sort(collect(WORKERS); by=first)
-        println(io, "- threads $nt pair $p $l: BLAS threads $(w.blas), max RSS $(w.maxrss) MiB; $(w.vers)")
+        println(io, "- threads $nt pair $p $l: BLAS threads $(w.blas), OPENBLAS_THREAD_TIMEOUT $(w.blas_timeout), max RSS $(w.maxrss) MiB; $(w.vers)")
     end
     s = String(take!(io))
     write(joinpath(OUT, "report.md"), s)

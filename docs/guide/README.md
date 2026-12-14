@@ -163,6 +163,14 @@ uh = FEFunction(U, x)
 Run Julia with threads (`julia -t auto`) to use them; `KernelOperator(...; nthreads = n)` sets
 the number explicitly.
 
+With several Julia threads, set `OPENBLAS_THREAD_TIMEOUT=20` before starting Julia (`export OPENBLAS_THREAD_TIMEOUT=20`
+in `~/.zshrc`, or `OPENBLAS_THREAD_TIMEOUT=20 julia -t 4 ...`). After every multithreaded BLAS call (the LU of a Newton
+step, for example) OpenBLAS keeps its threads spinning for about 0.27 s, and while they spin the assembly that follows
+runs slower, with either backend; with the variable they go to sleep after 1 ms and the LU is as fast. OpenBLAS reads it
+when it is loaded, so it cannot be set from inside Julia. It also applies to the separate OpenBLAS that PETSc and MUMPS
+use (GridapPETSc). Our measurement (Apple M5 Max, Julia 1.13, 4 threads): a Newton step of the aorta P1–P1 case
+(16.7k dofs) takes 152 ms instead of 260 with UMFPACK, and 145 ms instead of 243 with MUMPS.
+
 ### Load stepping
 
 Numbers inside the weak form are parameters of the compiled code. A new load factor or time step
