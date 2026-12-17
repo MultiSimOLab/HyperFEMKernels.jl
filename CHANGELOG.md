@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `update_residual(op, res)` is declared `public` (HyperFEM uses it for the explicit stages of `TransientModel`), with a
+  test of its own and the type of its result documented.
 - Docs: with several Julia threads, set `OPENBLAS_THREAD_TIMEOUT=20` before starting Julia (user guide); the
   performance gate sets it in its measuring processes and reports it.
 

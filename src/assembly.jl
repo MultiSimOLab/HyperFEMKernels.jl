@@ -964,7 +964,11 @@ update(op::KernelOperator, res, jac) = update_forms(op, res, jac, false)
 `op` with another residual `res` and the same Jacobian, which is not read again: its groups, the sparsity pattern and
 the facet data of its skeletons are kept. The residual takes the fast path of `update` (rebind) when it has the
 structure of the previous one; otherwise only the residual groups are compiled again. Used by `update(op, l)` of
-`AffineKernelOperator` (a new load).
+`AffineKernelOperator` (a new load) and by HyperFEM for stages that never evaluate the Jacobian.
+
+As with `update`, the residual type parameter of the result is `typeof(res)`: a closure of the same definition with
+other captured values keeps the type of `op`. `jacobian!` of the result evaluates the Jacobian of `op`, with the
+values it captured.
 """
 update_residual(op::KernelOperator, res) = update_forms(op, res, op.jac, true)
 

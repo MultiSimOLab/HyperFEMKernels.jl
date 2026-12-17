@@ -338,3 +338,23 @@ end
     @test (@inferred HK._slot_coeffs(lin, (3.0,), S, Val(2), Val(2), Val(:jac))) == [0.0, 1.0, 6.0, 0.0]
     @test (@inferred HK._slot_coeffs((ops, S, v, w) -> ops[1] * S[1] * v[2], (3.0,), S, Val(2), Val(0), Val(:res))) == [0.0, 6.0]
 end
+
+@testset "update_residual: a new residual on the Jacobian and the pattern of the operator" begin
+    model = cartesian_model(2, (5, 4))
+    Ω = Triangulation(model); dΩ = Measure(Ω, 4)
+    Γ = BoundaryTriangulation(model); dΓ = Measure(Γ, 4)
+    V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags=[1, 2, 3, 4, 5, 7])
+    U = TrialFESpace(V, x -> x[1] + 2x[2])
+    res(c) = (u, v) -> ∫(∇(v) ⋅ ∇(u) + c * (u * u * u) * v)dΩ
+    jac(c) = (u, du, v) -> ∫(∇(v) ⋅ ∇(du) + 3c * (u * u * du) * v)dΩ
+    op = KernelOperator(res(1.0), jac(1.0), U, V)
+    x = randx(U; scale=0.5)
+    A = jacobian!(copy(sparsity_pattern(op)), op, x)
+    # the same definition with another value (fast path) and another structure (a boundary term: full path)
+    for r in (res(2.5), (u, v) -> ∫(∇(v) ⋅ ∇(u) + 2.0 * u * v)dΩ + ∫(0.3 * v)dΓ)
+        new = HyperFEMKernels.update_residual(op, r)
+        @test HyperFEMKernels.same_pattern(new, op) && new.jgroups === op.jgroups
+        @test Algebra.residual(new, x) == Algebra.residual(update(op, r, jac(1.0)), x)
+        @test nonzeros(jacobian!(copy(sparsity_pattern(op)), new, x)) == nonzeros(A)
+    end
+end
