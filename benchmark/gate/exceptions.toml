@@ -89,13 +89,23 @@ decision = "Jesús (2026-12-13, option A: RES_WORK_PER_TASK = 2000 with these ex
 
 [[exception]]
 case = "constraints/vlaplace_q2/jacobian"
-threads = 0
+threads = 1
 type = "regression_vs_main"
-limit = 1.45
-reason = "main assembles without constraints: branch/main is the cost of the condensation, a large share of a linear Jacobian with constant coefficients (a scatter of class matrices) at 5 % slaves; assembled once in a linear problem"
-measured = "with/without constraints 1.28 (1 thread), 1.35 (4 threads), linear vector Laplacian Q2, 280k dofs, 5.2 % slaves (bench_k1.jl, 2026-12-18)"
-date = "2026-12-18"
-decision = "Jesús (2026-12-18): limit 1.1 for nonlinear cases and refinement fronts; this linear stress case is a known exception"
+limit = 1.9
+reason = "main assembles without constraints: branch/main is the cost of the condensation (~2.7 ms here), a large share of a linear Jacobian with constant coefficients (a scatter of class matrices, 3.45 ms) at 5 % slaves; assembled once in a linear problem. Jacobian plus residual: 1.26"
+measured = "1.784 [1.773–1.794] (3 pairs), mesh with real hanging nodes (HyperFEM 0.4.3), 280k dofs, 5 % slaves (gate 20261219-000151 on 833388a, Apple M5 Max, Julia 1.13, 2026-12-19)"
+date = "2026-12-19"
+decision = "Jesús (2026-12-18/19): limit 1.1 for nonlinear cases and refinement fronts; this linear stress case is a known exception, with a limit per thread count"
+
+[[exception]]
+case = "constraints/vlaplace_q2/jacobian"
+threads = 4
+type = "regression_vs_main"
+limit = 1.5
+reason = "as for 1 thread; the condensation runs in tasks"
+measured = "1.386 [1.372–1.400] (3 pairs), same case (gate 20261219-000151 on 833388a, Apple M5 Max, Julia 1.13, 2026-12-19)"
+date = "2026-12-19"
+decision = "Jesús (2026-12-19)"
 
 [[exception]]
 case = "constraints/neohookean_q1/jacobian"
