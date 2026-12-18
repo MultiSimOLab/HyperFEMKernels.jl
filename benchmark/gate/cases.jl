@@ -465,12 +465,14 @@ end
 
 # --- constraints between dofs (hanging nodes): the condensed residual and Jacobian against Gridap's
 # FESpaceWithLinearConstraints. A base without constraints assembles the same forms without them, so branch/main is
-# the cost of the condensation (the norms differ and are not compared). Constraints written by hand on a Cartesian mesh:
-# every `every`-th free dof is a slave of two free dofs and a Dirichlet dof.
+# the cost of the condensation (the norms differ and are not compared). Constraints written by hand on a Cartesian mesh,
+# shaped as hanging nodes: every `every`-th free dof of a two-component field is a slave of the dofs of the same
+# component two places before and after it in the numbering (nodes of the same or a neighbouring cell, as the
+# masters of a hanging node are) and of a Dirichlet dof.
 has_constraints() = isdefined(HK, :fill_slaves!)
 function handmade_constraints(U, every)
     slaves = Int32.(every:every:num_free_dofs(U)-3)
-    (slaves=slaves, masters=Gridap.Arrays.Table([Int32[s - 1, s + 3, -1] for s in slaves]),
+    (slaves=slaves, masters=Gridap.Arrays.Table([Int32[s - 2, s + 2, -1] for s in slaves]),
      weights=Gridap.Arrays.Table([[0.5, 0.25, 0.25] for _ in slaves]))
 end
 function constrained_cases!(prefix, res, jac, U, V, g, every)
