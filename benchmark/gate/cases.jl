@@ -490,7 +490,7 @@ function group_constraints()
     # neo-Hookean Q1 2D, 1 % slaves (a refinement front)
     m = CartesianDiscreteModel((0, 1, 0, 1), (256, 256)); dΩ = Measure(Triangulation(m), 2)
     V = TestFESpace(m, ReferenceFE(lagrangian, VectorValue{2,Float64}, 1); dirichlet_tags="boundary")
-    g(x) = VectorValue(0.01x[1], 0.02x[2] * x[1]); U = TrialFESpace(V, g)
+    g(x) = VectorValue(1e-4x[1], 2e-4x[2] * x[1]); U = TrialFESpace(V, g)   # small: the hand-written slaves move nodes
     I2 = one(TensorValue{2,2,Float64})
     P(H) = (F = I2 + H; Fi = inv(F)'; (F - Fi) + 2.0 * log(det(F)) * Fi)
     dP(H, dH) = (F = I2 + H; Fi = inv(F); dH + Fi' ⋅ dH' ⋅ Fi' + 2.0 * tr(Fi ⋅ dH) * Fi' - 2.0 * log(det(F)) * (Fi' ⋅ dH' ⋅ Fi'))

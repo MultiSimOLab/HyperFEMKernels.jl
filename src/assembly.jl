@@ -507,9 +507,11 @@ updated), while Gridap reads it at every assembly.
 its fields; one per field of a multi-field space, `nothing` for a field without them). The operator is then the
 condensed one: at a state `x` it evaluates the forms at `x` with the slaves filled (`x[slaves]` is not read and `x`
 is not modified), and `residual!` gives `Cᵀ r` and `jacobian!` `Cᵀ J C`, with zero slave entries in the residual and
-slave rows and columns that hold only a diagonal (`slave_diagonal`: a number or one per field, `0` for a mass
-matrix; by default the mean of the assembled slave diagonals of each field, before condensing). A solve on the full
-vector gives zero slaves: [`fill_slaves!`](@ref) gives their values. The pattern holds the master–master entries the
+slave rows and columns that hold only a diagonal (`slave_diagonal`: a number, or one per field with `nothing` for the
+default, `0` for a mass matrix; by default the mean of `|A[s,s]|` over the slaves of each field before condensing,
+over all the slaves for a field whose mean is zero, such as a pressure without a diagonal block, and 1 when that is
+zero too). With a positive diagonal a solve on the full vector gives zero slaves: [`fill_slaves!`](@ref) gives
+their values. `check` and `allocations` do not take constrained operators. The pattern holds the master–master entries the
 condensation adds. Masters and slaves are dofs of the same field. Not with `jacobian = :matrixfree` yet.
 
 Not reentrant: the element buffers live in the compiled groups (`GroupWork`) and are shared by the
@@ -1080,12 +1082,9 @@ function build_pattern!(op::KernelOperator)
     nrows, ncols = sum(num_free_dofs, field_spaces(op.V)), sum(num_free_dofs, field_spaces(op.U))
     skel = jacobian_skeletons(op.skel, op.jgroups)
     extra = fallback_pattern(op.fallback, op.U, op.V, op.jac)
-    A0, nzpos = sparsity(op.regions, nrows, ncols, extra; skel, spec=p.spec)
     c = op.condensation
-    if c !== nothing     # again with the entries the condensation writes (the positions of the cells and facets move)
-        A0, nzpos = sparsity(op.regions, nrows, ncols, fill_pattern(A0, c, extra); skel, spec=p.spec)
-        p.plan = condensation_plan(A0, c, op.nthreads)
-    end
+    A0, nzpos = sparsity(op.regions, nrows, ncols, extra; skel, spec=p.spec, fill=c)   # with the fill of the constraints
+    c === nothing || (p.plan = condensation_plan(A0, c, op.nthreads))
     p.A0, p.nzpos = A0, nzpos
     p
 end
@@ -1129,11 +1128,12 @@ function cell_dofs(fields::Vector{FieldLayout}, ndl::Int, ncells::Int)
 end
 
 """
-Sparsity pattern of the Jacobian of `regions` (plus the pattern `extra` of the part assembled by Gridap and the facets
-of the skeletons `skel`) and the positions of the element entries of each region in its nonzeros.
+Sparsity pattern of the Jacobian of `regions` (plus the pattern `extra` of the part assembled by Gridap, the facets
+of the skeletons `skel` and, with `fill` (a `Condensation`), the entries its condensation writes) and the positions of
+the element entries of each region in its nonzeros.
 """
 function sparsity(regions::Vector{Region}, nrows::Int, ncols::Int, extra=nothing;
-                  skel::Vector{SkeletonData}=SkeletonData[], spec=nothing)
+                  skel::Vector{SkeletonData}=SkeletonData[], spec=nothing, fill=nothing)
     keys = UInt64[]
     dofs = Tuple{Matrix{Int32},Matrix{Int32}}[]
     fulls = Bool[]
@@ -1160,6 +1160,7 @@ function sparsity(regions::Vector{Region}, nrows::Int, ncols::Int, extra=nothing
     end
     sort!(keys)
     unique!(keys)
+    fill === nothing || add_fill_keys!(keys, fill)     # the entries the condensation of constraints writes
     cnt = zeros(Int, ncols)
     rowval = Vector{Int}(undef, length(keys))
     for (k, key) in enumerate(keys)

@@ -293,8 +293,10 @@ op = KernelOperator(res, jac, U, V; constraints = c)   # nonlinear: any Newton o
 The operator evaluates the forms at the state with the slaves filled from the masters and the Dirichlet values of `U`
 at the call (`x[slaves]` is not read), so `residual!` gives `Cᵀ r` and `jacobian!` `Cᵀ J C`, and a Newton method
 needs nothing else; call `fill_slaves!(x, op)` after the solve (`homogeneous = true` for an increment). The slave rows
-and columns hold only a diagonal: by default the mean of the assembled slave diagonals of each field (positive, the
-scale of the problem), or `slave_diagonal = d` (a number or one per field; `0` for a mass matrix). The sparsity
+and columns hold only a diagonal: by default the mean of `|A[s,s]|` over the slaves of each field (the scale of the
+problem; for a field without a diagonal block, such as the pressure of unstabilised Stokes, the mean over all the
+slaves, and 1 when that is zero too), or `slave_diagonal = d` (a number, or one per field with `nothing` for the
+default; `0` for a mass matrix, whose solve then needs the slaves removed). The sparsity
 pattern holds the master–master entries the condensation adds (about 1–6 % more nonzeros for 1–5 % slaves, the
 source entries staying as explicit zeros); the condensation is a stored list of sums run in place after assembly,
 the same with any number of threads. The constraints are any object with the fields `slaves`, `masters` and
@@ -306,16 +308,17 @@ with constraints over the same operator without them:
 
 | Case | 1 thread | 4 threads |
 |---|---|---|
-| nonlinear Poisson Q2, 306k dofs, refinement front (0.75 % slaves) | 1.005 | 0.98 |
-| nonlinear Poisson Q2, 230k dofs, 3.9 % slaves | 1.02 | 1.10 |
-| neo-Hookean Q1, 153k dofs, front (1.0 % slaves) / 115k dofs, 5.2 % slaves | 1.00 / 1.01 | 1.01 / 1.02 |
-| linear vector Laplacian Q2, 612k dofs, front | 1.05 | 1.06 |
-| linear vector Laplacian Q2, 280k dofs, 5.2 % slaves | 1.28 | 1.35 |
+| nonlinear Poisson Q2, 306k dofs, refinement front (0.75 % slaves) | 1.05 | 1.05 |
+| nonlinear Poisson Q2, 230k dofs, 3.9 % slaves | 1.05 | 1.00 |
+| neo-Hookean Q1, 153k dofs, front (1.0 % slaves) / 115k dofs, 5.2 % slaves | 1.02 / 1.02 | 1.00 / 1.02 |
+| linear vector Laplacian Q2, 612k dofs, front | 1.04 | 1.05 |
+| linear vector Laplacian Q2, 280k dofs, 5.2 % slaves | 1.26 | 1.28 |
 
 A linear form with constant coefficients assembles its Jacobian as a scatter of element matrices (a fraction of a
 nanosecond per nonzero), so the condensation is a larger share there; such a matrix is assembled once. Gridap's own
 `FESpaceWithLinearConstraints` takes 3–30 times as long as the constrained operator on these cases. Building the
-pattern with the fill takes about three times the build without constraints (once per mesh).
+pattern with the fill and the plan of the condensation takes 1.1–1.7 times the build without constraints at 1–5 %
+slaves (once per mesh). `check` and `allocations` take the operator without constraints.
 
 ### Multi-field problems
 

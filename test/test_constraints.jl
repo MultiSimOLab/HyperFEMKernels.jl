@@ -102,20 +102,23 @@ bytes_of(f!, args...) = (f!(args...); @allocated f!(args...))
         uc = solve(AffineFEOperator(a, l, TrialFESpace(Vc, x -> x[1] * x[2] + 1), Vc))
         @test l2(FEFunction(U, x) - uc, dΩ) < 1e-10
 
-        # two fields, the second without constraints and a given diagonal for the first; a new load keeps them
+        # two fields, the second without constraints: the default diagonal and one number for every field; a new load
         W = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1); dirichlet_tags="tag_1")
         Y, X = MultiFieldFESpace([V, W]), MultiFieldFESpace([U, TrialFESpace(W, 0.5)])
         a2((u, φ), (v, w)) = ∫(∇(v) ⋅ ∇(u) + ∇(w) ⋅ ∇(φ) + 0.3 * (w * u) + φ * v)dΩ
         l2f(s) = ((v, w),) -> ∫(s * v + w)dΩ
-        op2 = AffineKernelOperator(a2, l2f(1.0), X, Y; constraints=(c, nothing), slave_diagonal=(2.5, nothing))
-        A2, b2 = assemble_matrix_and_vector!(allocate_matrix_and_vector(op2)..., op2)
         K2, bb2 = assemble_matrix_and_vector!(allocate_matrix_and_vector(AffineKernelOperator(a2, l2f(1.0), X, Y))...,
                                               AffineKernelOperator(a2, l2f(1.0), X, Y))
         C2, x02, s2 = reference_condensation([c, nothing], X)
-        D2 = sparse(s2, s2, fill(2.5, length(s2)), size(K2)...)
-        @test reldiff(Matrix(A2), Matrix(C2' * K2 * C2 + D2)) < TOL && reldiff(b2, C2' * (bb2 - K2 * x02)) < TOL
-        op2b = HK.update(op2, l2f(2.0))
-        @test assemble_matrix_and_vector!(similar(A2), similar(b2), op2b)[1] == A2
+        for diag in (nothing, 2.5)
+            op2 = AffineKernelOperator(a2, l2f(1.0), X, Y; constraints=(c, nothing), slave_diagonal=diag)
+            A2, b2 = assemble_matrix_and_vector!(allocate_matrix_and_vector(op2)..., op2)
+            d = diag === nothing ? sum(abs, K2[s, s] for s in s2) / length(s2) : diag
+            D2 = sparse(s2, s2, fill(d, length(s2)), size(K2)...)
+            @test reldiff(Matrix(A2), Matrix(C2' * K2 * C2 + D2)) < TOL && reldiff(b2, C2' * (bb2 - K2 * x02)) < TOL
+            op2b = HK.update(op2, l2f(2.0))
+            @test assemble_matrix_and_vector!(similar(A2), similar(b2), op2b)[1] == A2
+        end
 
         # complex Helmholtz: real weights on complex values
         Vz = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1); dirichlet_tags="boundary", vector_type=Vector{ComplexF64})
@@ -131,6 +134,21 @@ bytes_of(f!, args...) = (f!(args...); @allocated f!(args...))
         dz = sum(abs, Kz[s, s] for s in sz) / length(sz)
         @test reldiff(Matrix(Az), Matrix(Cz' * Kz * Cz + sparse(sz, sz, fill(dz, length(sz)), size(Kz)...))) < TOL &&
               reldiff(bcz, Cz' * (bz - Kz * x0z)) < TOL
+    end
+
+    @testset "skeleton term" begin
+        model = CartesianDiscreteModel((0, 1, 0, 1), (6, 6))
+        dΩ, dΛ = Measure(Triangulation(model), 4), Measure(SkeletonTriangulation(model), 4)
+        V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags="boundary")
+        U = TrialFESpace(V, x -> x[1] + x[2]^2)
+        res(u, v) = ∫(∇(v) ⋅ ((1 + u * u) * ∇(u)) - v)dΩ + ∫(0.01 * (jump(∇(v)) ⋅ jump(∇(u))))dΛ
+        jac(u, du, v) = ∫(∇(v) ⋅ ((1 + u * u) * ∇(du)) + ∇(v) ⋅ ((2 * u * du) * ∇(u)))dΩ + ∫(0.01 * (jump(∇(v)) ⋅ jump(∇(du))))dΛ
+        c = handmade_constraints(U)
+        op = KernelOperator(res, jac, U, V; constraints=c)
+        @test any(g -> g isa HK.SkeletonGroup, op.jgroups)
+        x = randx(U; scale=0.3)
+        rref, Aref, _ = expected_condensed(KernelOperator(res, jac, U, V), [c], U, x)
+        @test reldiff(residual(op, x), rref) < TOL && reldiff(Matrix(jacobian(op, x)), Matrix(Aref)) < TOL
     end
 
     @testset "Newton with Gridap's solver, update" begin
@@ -179,6 +197,11 @@ bytes_of(f!, args...) = (f!(args...); @allocated f!(args...))
             op4 = KernelOperator(p.res, p.jac, p.U, p.V; nthreads=4, constraints=c)
             @test length(op4.pattern.plan.bounds) > 2
             @test jacobian(op4, x) == A && residual(op4, x) == b
+            A4 = jacobian(op4, x)
+            Threads.@threads :static for _ in 1:1                 # from inside a threaded region
+                jacobian!(A4, op4, x)
+            end
+            @test A4 == A
         finally
             HK.WORK_PER_TASK[] = w
         end
@@ -194,8 +217,13 @@ bytes_of(f!, args...) = (f!(args...); @allocated f!(args...))
                   bad([n + 1], [Int32[1]]))
             @test_throws ArgumentError KernelOperator(p.res, p.jac, p.U, p.V; constraints=c)
         end
-        c = bad([2], [Int32[3]])
+        complex_weights = (slaves=Int32[2], masters=[Int32[3]], weights=[[0.5im]])
+        @test_throws ArgumentError KernelOperator(p.res, p.jac, p.U, p.V; constraints=complex_weights)
+        c = (slaves=Int32[2], masters=[Int32[3]], weights=[[0.5]])          # vectors of vectors are accepted
         @test_throws ArgumentError KernelOperator(p.res, p.jac, p.U, p.V; constraints=c, jacobian=:matrixfree)
         @test_throws ArgumentError KernelOperator(p.res, p.jac, p.U, p.V; constraints=c, slave_diagonal=-1.0)
+        op = KernelOperator(p.res, p.jac, p.U, p.V; constraints=c)
+        @test_throws ArgumentError residual(op, complex.(randx(p.U)))      # the value type of the state is checked
+        @test_throws ArgumentError check(p.res, p.jac, p.U, p.V, randx(p.U); op)
     end
 end

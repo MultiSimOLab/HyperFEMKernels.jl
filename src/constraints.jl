@@ -11,10 +11,11 @@
     DofConstraints(slaves, masters, weights)
 
 Linear constraints between the dofs of one field: `x[slaves[k]] = Σⱼ weights[k][j] * x[masters[k][j]]`.
-`slaves` are free dofs of the field in increasing order; `masters` and `weights` are Gridap `Table`s with the same
-pointers, the masters with Gridap's sign convention (positive: free dof, negative: Dirichlet dof of the same field),
-none of them a slave. Any object with the properties `slaves`, `masters` and `weights` (such as the constraints of
-hanging nodes built by HyperFEM) is accepted where a `DofConstraints` is, and read without copying.
+`slaves` are free dofs of the field in increasing order; `masters` and `weights` are Gridap `Table`s (or vectors of
+vectors) with one row per slave, the masters with Gridap's sign convention (positive: free dof, negative: Dirichlet dof
+of the same field), none of them a slave; the weights are real. Any object with the properties `slaves`, `masters` and
+`weights` (such as the constraints of hanging nodes built by HyperFEM) is accepted where a `DofConstraints` is; arrays
+of type `Int32` (`Float64` for the weights) are read without copying.
 """
 struct DofConstraints{T}
     slaves::Vector{Int32}
@@ -22,9 +23,15 @@ struct DofConstraints{T}
     weights::Table{T,Vector{T},Vector{Int32}}
 end
 
-DofConstraints(c) = DofConstraints(convert(Vector{Int32}, c.slaves), int32_table(c.masters), int32_table(c.weights, eltype(c.weights.data)))
+DofConstraints(c) = DofConstraints(convert(Vector{Int32}, c.slaves), as_table(c.masters, Int32), as_table(c.weights, Float64))
 DofConstraints(c::DofConstraints) = c
-int32_table(t::Table, ::Type{T}=Int32) where {T} = Table(convert(Vector{T}, t.data), convert(Vector{Int32}, t.ptrs))
+"A `Table` with values of type `T` and `Int32` pointers, from a `Table` (shared when it has those types) or a vector of vectors."
+as_table(t::Table, ::Type{T}) where {T} = Table(convert(Vector{T}, real_values(t.data)), convert(Vector{Int32}, t.ptrs))
+as_table(v::AbstractVector{<:AbstractVector}, ::Type{T}) where {T} = as_table(Table(v), T)
+as_table(x, ::Type) = throw(ArgumentError("HyperFEMKernels: the masters and weights of constraints are Gridap Tables or vectors of vectors (got $(typeof(x)))"))
+real_values(v::AbstractVector{<:Real}) = v
+real_values(v::AbstractVector) = all(isreal, v) ? real.(v) :
+    throw(ArgumentError("HyperFEMKernels: the weights of constraints must be real (hanging nodes give real weights)"))
 
 Base.isempty(c::DofConstraints) = isempty(c.slaves)
 Base.show(io::IO, c::DofConstraints) = print(io, "DofConstraints(", length(c.slaves), " slave dofs)")
@@ -60,7 +67,8 @@ function condensation(constraints, slave_diagonal, U::FESpace, V::FESpace, ::Typ
     Us, Vs = field_spaces(U), field_spaces(V)
     nf = length(Us)
     cs = per_field(constraints, nf, "constraints")
-    ds = per_field(slave_diagonal, nf, "slave_diagonal")
+    ds = slave_diagonal isa Union{Tuple,AbstractVector} ? per_field(slave_diagonal, nf, "slave_diagonal") :
+         fill(slave_diagonal, nf)                       # `nothing` or one number: the same for every field
     all(c -> c === nothing || isempty(c.slaves), cs) && return nothing
     T in (Float64, ComplexF64) ||
         throw(ArgumentError("HyperFEMKernels: constraints need spaces with Float64 or ComplexF64 values (got $T)"))
@@ -121,28 +129,39 @@ end
 # Sparsity pattern and condensation plan
 
 """
-The entries the condensation writes, as a pattern: for every stored entry `(i, j)` in a slave row or column of `A0`
-(the pattern without constraints), the pairs of the free masters of `i` (or `i`) and of `j` (or `j`); the diagonal of
-every slave; and the entries of `extra` (the pattern of the part assembled by Gridap), so that it can be passed as the
-extra pattern of `sparsity`, which adds the entries of the cells and facets again.
+Add to the sorted, unique keys `(col << 32) | row` of a pattern the entries the condensation writes: for every key in
+a slave row or column, the pairs of the free masters of the row (or the row) and of the column (or the column); and
+the diagonal of every slave. The keys are sorted and made unique again.
 """
-function fill_pattern(A0::SparseMatrixCSC, c::Condensation, extra)
-    rv, cp = rowvals(A0), SparseArrays.getcolptr(A0)
-    I, J = Int32[], Int32[]
-    for j in 1:size(A0, 2), q in cp[j]:cp[j+1]-1
-        i = rv[q]
+function add_fill_keys!(keys::Vector{UInt64}, c::Condensation)
+    n = length(keys)
+    for k in 1:n
+        key = keys[k]
+        j, i = Int(key >> 32), Int(key & 0xffffffff)
         ki, kj = c.slave_of[i], c.slave_of[j]
         ki == 0 && kj == 0 && continue
         for nn in masters_or_self(c, j, kj), m in masters_or_self(c, i, ki)
-            push!(I, m); push!(J, nn)
+            push!(keys, (UInt64(nn) << 32) | UInt64(m))
         end
     end
-    append!(I, c.slaves); append!(J, c.slaves)
-    if extra !== nothing
-        Ie, Je, _ = findnz(extra)
-        append!(I, Ie); append!(J, Je)
+    for s in c.slaves
+        push!(keys, (UInt64(s) << 32) | UInt64(s))
     end
-    sparse(I, J, true, size(A0)...)
+    new = unique!(sort!(keys[n+1:end]))                 # merge the new keys into the sorted ones
+    merged = Vector{UInt64}(undef, n + length(new))
+    i, j, m = 1, 1, 0
+    @inbounds while i <= n || j <= length(new)
+        if j > length(new) || (i <= n && keys[i] < new[j])
+            v = keys[i]; i += 1
+        elseif i > n || new[j] < keys[i]
+            v = new[j]; j += 1
+        else
+            v = keys[i]; i += 1; j += 1
+        end
+        merged[m += 1] = v
+    end
+    resize!(keys, m)
+    copyto!(keys, 1, merged, 1, m)
 end
 masters_or_self(c::Condensation, i, k) = k == 0 ? (Int32(i):Int32(i)) : view(c.fmasters, c.fptrs[k]:c.fptrs[k+1]-1)
 
@@ -211,8 +230,8 @@ function condense_matrix!(nz::AbstractVector, plan::CondensationPlan, c::Condens
     if length(b) == 2
         sum_terms!(nz, plan, 1, length(plan.tgt))
     else
-        Threads.@threads :static for t in 1:length(b)-1
-            sum_terms!(nz, plan, b[t], b[t+1] - 1)
+        @sync for t in 1:length(b)-1                 # tasks (not `@threads`): callable from inside a threaded region
+            Threads.@spawn sum_terms!(nz, plan, b[t], b[t+1] - 1)
         end
     end
     @inbounds for q in plan.sources
@@ -284,6 +303,7 @@ end
 function filled_state!(c::Condensation, op, x::AbstractVector)
     length(x) == length(c.xf) ||
         throw(DimensionMismatch("HyperFEMKernels: the state has $(length(x)) entries, the operator $(length(c.xf)) free dofs"))
+    check_assembly_types(op, c.xf, x)                 # before the copy: a complex `x` for a real operator is an error
     copyto!(c.xf, x)
     fill_slaves!(c.xf, c, refresh_dirichlet_values!(op), false)
 end
