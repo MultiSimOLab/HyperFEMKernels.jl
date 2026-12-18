@@ -141,6 +141,7 @@ function preconditioner_setup(::BlockJacobi, mf::MatrixFreeJacobian; strict::Boo
         error("HyperFEMKernels: BlockJacobi needs the same numbering of test and trial dofs")
     any(g -> g isa SkeletonGroup, op.jgroups) && error("HyperFEMKernels: BlockJacobi is not available with skeleton integrals in the Jacobian yet")
     isempty(op.fallback.jtrians) || error("HyperFEMKernels: BlockJacobi needs the whole Jacobian in the kernels (hybrid fallback present)")
+    isempty(op.jgroups) && error("HyperFEMKernels: BlockJacobi needs a Jacobian with integrals in the kernels (no Jacobian integrals, or all of them on triangulations without cells)")
     tables = op.jgroups[1].tables
     fields = Any[field_blocks(fl, t) for (fl, t) in zip(op.fields, tables)]
     st = BlockJacobiState(fields, op.nthreads, 0, strict, true)

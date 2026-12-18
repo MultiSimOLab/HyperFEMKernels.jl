@@ -50,7 +50,7 @@ What the operator does, for checks that do not depend on timings:
 - `fallback_residual`, `fallback_jacobian`: number of triangulations assembled by Gridap;
 - `fallback`: one entry per part assembled by Gridap, `(kind, location, why)`;
 - `value_type`: `Float64` or `ComplexF64`; `regions`: number of regions (cells grouped by the fields they carry; 1
-  when every field is on every cell, 0 when the whole form is assembled by Gridap); `nthreads`;
+  when every field is on every cell, 0 when the whole form is assembled by Gridap or the spaces have no cells); `nthreads`;
 - `jacobian`: `:assembled` or `:matrixfree`;
 - `nnz`, `pattern_bytes`: nonzeros of the sparsity pattern and bytes of the pattern and positions (`-1` when the
   pattern is not built, as for a matrix-free operator never assembled).

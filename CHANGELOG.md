@@ -2,9 +2,15 @@
 
 ## Unreleased
 
-- Integrals on triangulations without cells are skipped when the weak form is read. Before, each one was a hybrid
-  fallback with a warning (`BoundsError` on the first cell), and a fallback in the Jacobian reserved every block between
-  fields. Such integrals are normal in a distributed mesh: a part without loaded faces, or without cells of a subdomain.
+- A measure on a triangulation without cells (e.g. a tag with no faces) is no longer a hybrid fallback: its integrals
+  are skipped when the weak form is read, with no warning, and the Jacobian keeps its pattern by field blocks. Before,
+  each one was a fallback with a warning (`BoundsError` on the first cell), which reserved every block between fields.
+  `update` and `update_residual` of an operator whose spaces have no cells stay in the kernels. On complex spaces a
+  `KernelFunctional` keeps the type of its skipped integrals (`ComplexF64` for a complex integrand, as Gridap). With
+  `reduce = :min / :max` such an integral was an error; now it adds no point, and a functional whose integrals are all
+  empty returns `Inf` / `-Inf`. `BlockJacobi` on a Jacobian with no integrals in the kernels gives a clear error. In
+  the future this also covers the parts of a distributed mesh without those cells (the package does not run on
+  distributed meshes yet) (#118).
 - `update_residual(op, res)` is declared `public` (HyperFEM uses it for the explicit stages of `TransientModel`), with a
   test of its own and the type of its result documented.
 - Docs: with several Julia threads, set `OPENBLAS_THREAD_TIMEOUT=20` before starting Julia (user guide); the
