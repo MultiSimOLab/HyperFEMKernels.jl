@@ -71,7 +71,8 @@ complex Dirichlet and Robin data, and a Q2 2D 120² system with a skeleton term 
 with a `KernelOperator` of `a − l`, `b = −r(0)`), and a new load with the same bilinear form on the elasticity problem,
 `update(op, l)` + `assemble_vector!` against Gridap's `assemble_vector!` (`affine/load`; a base without
 `update(op, l)` calls `update(op, a, l)`); constraints between dofs (group `constraints`): residual and Jacobian of
-neo-Hookean Q1 2D with 1 % slaves and of a linear vector Laplacian Q2 2D with 5 % slaves (hand-written constraints),
+neo-Hookean Q1 2D with 1 % hand-written slaves and of a linear vector Laplacian Q2 2D on a mesh with real hanging nodes
+(HyperFEM's MeshAdaptation, 5 % slaves; needs HyperFEM ≥ 0.4.3),
 against Gridap with `FESpaceWithLinearConstraints` (a base without constraints assembles the forms without them, so
 branch/main is the cost of the condensation; the norms are not compared). Both
 processes load the cases from the branch, so that they solve the same problems.

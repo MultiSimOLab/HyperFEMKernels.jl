@@ -96,3 +96,23 @@ reason = "main assembles without constraints: branch/main is the cost of the con
 measured = "with/without constraints 1.28 (1 thread), 1.35 (4 threads), linear vector Laplacian Q2, 280k dofs, 5.2 % slaves (bench_k1.jl, 2026-12-18)"
 date = "2026-12-18"
 decision = "Jesús (2026-12-18): limit 1.1 for nonlinear cases and refinement fronts; this linear stress case is a known exception"
+
+[[exception]]
+case = "constraints/neohookean_q1/jacobian"
+threads = 4
+type = "bytes_max"
+limit = 10784
+reason = "main assembles without constraints; with threads the condensation runs in spawned tasks (the task objects, ~2 KiB per call)"
+measured = "bytes per call 10528 B at 4 threads (main 8576 B), minimum over the samples (gate 20261218-142054 on 2e75567, jesuss-macbook-pro-local, Julia 1.13, 2026-12-18); limit = measured + 256 B"
+date = "2026-12-18"
+decision = "Jesús (2026-12-18)"
+
+[[exception]]
+case = "constraints/vlaplace_q2/jacobian"
+threads = 4
+type = "bytes_max"
+limit = 2208
+reason = "main assembles without constraints; with threads the condensation runs in spawned tasks (the task objects, ~2 KiB per call)"
+measured = "bytes per call 1952 B at 4 threads (main 0 B), minimum over the samples (gate 20261218-142054 on 2e75567, jesuss-macbook-pro-local, Julia 1.13, 2026-12-18); limit = measured + 256 B"
+date = "2026-12-18"
+decision = "Jesús (2026-12-18)"
