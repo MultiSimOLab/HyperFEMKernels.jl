@@ -132,8 +132,8 @@ end
     finally
         HK.AUX_WORK_PER_TASK[] = w0
     end
-    # a field whose space has no cells (a part of a distributed mesh without that subdomain): in no region, the other
-    # fields compiled; using it where it has no cells is an error
+    # a field whose space has no cells (a space on a tag with no cells; in the future, a part of a distributed mesh
+    # without that subdomain): in no region, the other fields compiled; using it where it has no cells is an error
     Ω0 = Triangulation(model, Int[])
     V0 = TestFESpace(Ω0, ReferenceFE(lagrangian, Float64, 1)); U0 = TrialFESpace(V0)
     r0(u, v) = ∫(∇(v) ⋅ ∇(u) - v)dΩ
@@ -145,6 +145,15 @@ end
         ce = check(re, je, Xe, Ye, randx(Xe; scale=1.0); op=ope)
         @test ce.res < TOL && ce.jac < TOL
     end
+    # that field integrated on its own subdomain, which has no cells: the integral is skipped, not a fallback
+    dΩ0 = Measure(Ω0, 2)
+    rz((u, p), (v, q)) = r0(u, v) + ∫(q * p + ∇(q) ⋅ ∇(p))dΩ0
+    jz((u, p), (du, dp), (v, q)) = j0(u, du, v) + ∫(q * dp + ∇(q) ⋅ ∇(dp))dΩ0
+    Xz, Yz = MultiFieldFESpace([U, U0]), MultiFieldFESpace([V, V0])
+    opz = @test_logs KernelOperator(rz, jz, Xz, Yz)
+    @test nofallback_sub(opz)
+    cz = check(rz, jz, Xz, Yz, randx(Xz; scale=1.0); op=opz)
+    @test cz.res < TOL && cz.jac < TOL
     @test_throws HK.FieldNotDefined KernelOperator(((u, p), (v, q)) -> ∫(∇(v) ⋅ ∇(u) + p * q)dΩ, ((u, p), (du, dp), (v, q)) -> ∫(∇(v) ⋅ ∇(du) + dp * q)dΩ,
                                                    MultiFieldFESpace([U, U0]), MultiFieldFESpace([V, V0]))
 end

@@ -62,7 +62,7 @@ end
 const Fill = Arrays.Fill
 
 """
-    capture(f, args...) -> (forms::Vector{Form}, fallback::Vector{Tuple{Any,String}})
+    capture(f, args...) -> (forms::Vector{Form}, fallback::Vector{Tuple{Any,String}}, skipped::Vector{Any})
 
 Call `f(args...)` with probe arguments and read the resulting tree. Triangulations whose
 contributions cannot be read are returned in `fallback` with the reason (they are assembled by
@@ -70,11 +70,13 @@ Gridap, see `assembly.jl`): also those where Gridap built its own arrays over th
 (a differential operator on an expression with probes, see `ProbeCellData`), so an untranslatable
 integral on one measure does not send the integrals on the other measures to Gridap.
 `(:all, reason)` when the weak form could not be evaluated at all. Integrals on triangulations without cells
-are skipped: they add nothing, so they give neither a form nor a fallback.
+are skipped: they add nothing, so they give neither a form nor a fallback; their triangulations are returned in
+`skipped` (on complex spaces the type of a functional also counts them, `functional_type`).
 """
 function capture(f, args...)
     forms = Form[]
     fallback = Tuple{Any,String}[]
+    skipped = Any[]
     dc = try
         f(args...)
     catch err
@@ -84,11 +86,12 @@ function capture(f, args...)
         err isa InterruptException && rethrow()
         err isa MethodError && err.f === f && rethrow()
         push!(fallback, (:all, sprint(showerror, err)))
-        return forms, fallback
+        return forms, fallback, skipped
     end
     dc isa DomainContribution || error("HyperFEMKernels: the weak form did not return integrals (got $(typeof(dc)))")
     for (trian, arr) in dc.dict
-        num_cells(trian) == 0 && continue   # nothing to integrate (e.g. a part of a distributed mesh without these cells)
+        # nothing to integrate (e.g. a measure on a tag with no faces; in the future, a part of a distributed mesh)
+        num_cells(trian) == 0 && (push!(skipped, trian); continue)
         try
             push!(forms, Form(trian, Term[normalise_consts(t) for t in collect_terms(arr, 1.0)]))
         catch err
@@ -96,7 +99,7 @@ function capture(f, args...)
             push!(fallback, (trian, sprint(showerror, err)))
         end
     end
-    forms, fallback
+    forms, fallback, skipped
 end
 
 # --- constants: parameters and structure --------------------------------------------------------------------------
