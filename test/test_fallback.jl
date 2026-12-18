@@ -169,3 +169,47 @@ end
     xr = randx(Xr)
     @test Jr.fallback == Any[:all] && isapprox(Jr(xr), sum(fr(FEFunction(Xr, xr))); rtol=TOL)
 end
+
+# A triangulation without cells is normal in a distributed mesh (a part with no loaded faces, or none of the cells of
+# a subdomain). Its integrals add nothing: they are not a fallback, and they do not cost the operator its pattern by
+# field blocks (a fallback anywhere in the Jacobian reserves every block).
+@testset "integrals on triangulations without cells: skipped, not a fallback" begin
+    model = CartesianDiscreteModel((0, 1, 0, 1), (6, 5))
+    Ω = Triangulation(model); dΩ = Measure(Ω, 2)
+    dΩe = Measure(Triangulation(model, Int[]), 2)              # no cells
+    dΓe = Measure(BoundaryTriangulation(model, Int[]), 2)      # no faces
+    Vu = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, 1), dirichlet_tags="boundary")
+    Vp = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1))
+    V = MultiFieldFESpace([Vu, Vp]); U = MultiFieldFESpace([TrialFESpace(Vu, VectorValue(0.1, 0.0)), TrialFESpace(Vp)])
+    f = VectorValue(1.0, 2.0)
+    # Stokes P1–P1: no pressure–pressure block, unless the empty integral reserved it
+    res((u, p), (v, q)) = ∫(∇(v) ⊙ ∇(u) - (∇ ⋅ v) * p + q * (∇ ⋅ u) - v ⋅ f)dΩ + ∫(q * p)dΩe + ∫(v ⋅ f)dΓe
+    jac(_, (du, dp), (v, q)) = ∫(∇(v) ⊙ ∇(du) - (∇ ⋅ v) * dp + q * (∇ ⋅ du))dΩ + ∫(q * dp)dΩe
+    x = randx(U)
+    op = @test_logs KernelOperator(res, jac, U, V)              # no warning
+    @test isempty(HK.work_summary(op).fallback)
+    uh = FEFunction(U, x)
+    Ag = assemble_matrix((du, dv) -> jac(uh, du, dv), U, V)    # Gridap's pattern: no pressure–pressure block
+    A = jacobian(op, x)
+    @test A.colptr == Ag.colptr && A.rowval == Ag.rowval
+    c = check(res, jac, U, V, x; op)
+    @test c.res < TOL && c.jac < TOL
+    @test HK.same_pattern(op, HK.update(op, res, jac))
+    opm = @test_logs KernelOperator(res, jac, U, V; jacobian=:matrixfree)
+    @test check(res, jac, U, V, x; op=opm).res < TOL
+    # every integral empty: zero residual and an empty matrix
+    ope = @test_logs KernelOperator((x, y) -> ∫(y[2] * x[2])dΩe, (_, d, y) -> ∫(y[2] * d[2])dΩe, U, V)
+    @test iszero(residual(ope, x)) && nnz(jacobian(ope, x)) == 0
+    # AffineKernelOperator: same matrix and vector as Gridap's AffineFEOperator
+    a((u, p), (v, q)) = ∫(∇(v) ⊙ ∇(u) - (∇ ⋅ v) * p + q * (∇ ⋅ u))dΩ + ∫(q * p)dΩe
+    l((v, q)) = ∫(v ⋅ f)dΩ + ∫(v ⋅ f)dΓe
+    opa = @test_logs AffineKernelOperator(a, l, U, V)
+    Aa, ba = allocate_matrix_and_vector(opa)
+    assemble_matrix_and_vector!(Aa, ba, opa)
+    ref = AffineFEOperator(a, l, U, V)
+    @test reldiff(Aa, get_matrix(ref)) < TOL && reldiff(ba, get_vector(ref)) < TOL
+    # KernelFunctional
+    en(xh) = ∫(xh[2] * xh[2])dΩ + ∫(xh[2])dΩe
+    J = @test_logs KernelFunctional(en, U)
+    @test isempty(J.fallback) && isapprox(J(x), sum(en(uh)); rtol=TOL)
+end
