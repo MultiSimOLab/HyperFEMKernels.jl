@@ -15,12 +15,13 @@ Scalar functional of the unknown `u ∈ U` evaluated by the kernels. `f(u)` retu
 (an energy), `u -> ∫(g ∘ (∇(u)', ∇(duh)'))dΩ` with `duh` an FE function on `U` (a pointwise
 quantity of the state and an increment). The functional is called on the free values: `fun(x)` returns the type
 of the integrand, fixed when the functional is built: `Float64`, or `ComplexF64` for a complex integrand on
-complex-valued spaces (`p -> ∫(p * (conj ∘ q))dΩ`; `abs2`, `real`, `imag` give real integrands). `x` has the value
-type of the space.
+complex-valued spaces (`p -> ∫(p * (conj ∘ q))dΩ`; `abs2`, `real`, `imag` give real integrands), integrals on
+triangulations without cells included. `x` has the value type of the space.
 
 - `reduce = :sum`: the integral, `Σ_cells Σ_q f(x_q) dV_q` (the energy of a Newton line search).
 - `reduce = :min` / `:max`: the extremum of the integrand over the quadrature points of the
   measure, without weights (the injectivity step `min_q α(∇u_q, ∇du_q)` of `InjectivityLS`); real integrands only.
+  An integral on a triangulation without cells adds no point: with every integral empty the result is `Inf` / `-Inf`.
 
 Cell, boundary and skeleton integrals (e.g. the energy `½ ∫ c ⟦∇u⟧:⟦∇u⟧ dΛ` of a jump penalty) are
 evaluated by the kernels. The fields of a multi-field space may live on different subdomains: the functional is
@@ -36,7 +37,7 @@ spaces is an error. [`update`](@ref) gives a functional with another `f` on the 
 struct KernelFunctional{F,US,T}       # T: type of the integrand and of `fun(x)` (`Float64` or `ComplexF64`)
     f::F
     U::US
-    regions::Vector{Region}   # numbering per region (`regions.jl`); one region: every field on every cell; none: summed by Gridap
+    regions::Vector{Region}   # numbering per region (`regions.jl`); one region: every field on every cell; none: summed by Gridap, or no cells
     rmap::RegionMap
     groups::Vector{Any}
     reduce::Symbol
@@ -82,10 +83,10 @@ function KernelFunctional(f, U::FESpace; reduce::Symbol=:sum, nthreads::Int=Thre
     signed = any(r -> any(has_signs, r.fields), regions)
     Tv === ComplexF64 && signed &&
         throw(ArgumentError("HyperFEMKernels: KernelFunctional does not support H(div) fields with complex values yet"))
-    forms, fb = capture(f, probes(U, :unknown))
+    forms, fb, skipped = capture(f, probes(U, :unknown))
     check_form_models(forms, field_spaces(U))
     sig = signature(forms, fb)
-    T = functional_type(forms, f, U, fb, Tv)
+    T = functional_type(forms, f, U, fb, Tv, skipped)
     skel = SkeletonData[]
     groups = functional_groups(forms, U, D, regions, rmap, Any[], fb, skel, SkeletonData[])
     _check_functional(groups, fb, reduce, T)
@@ -128,10 +129,10 @@ form `fun` was built from (see `signature`) the groups are rebound (compiled cod
 buffers reused: `rebind`); otherwise they are compiled again reusing the tables and geometry.
 """
 function update(fun::KernelFunctional{F0,US,T0}, f) where {F0,US,T0}
-    isempty(fun.regions) && return KernelFunctional(f, fun.U; reduce=fun.reduce, nthreads=fun.nthreads)   # summed by Gridap
+    isempty(fun.regions) && return KernelFunctional(f, fun.U; reduce=fun.reduce, nthreads=fun.nthreads)   # summed by Gridap, or no cells
     U = fun.U
     D = num_point_dims(get_triangulation(field_spaces(U)[1]))
-    forms, fb = capture(f, probes(U, :unknown))
+    forms, fb, skipped = capture(f, probes(U, :unknown))
     check_form_models(forms, field_spaces(U))
     sig = signature(forms, fb)
     debug_update() && println("HyperFEMKernels: update of a KernelFunctional (", sig == fun.sig ? "fast path" : "full path; $(signature_diff(sig, fun.sig))", ")")
@@ -139,13 +140,15 @@ function update(fun::KernelFunctional{F0,US,T0}, f) where {F0,US,T0}
         groups = rebind_groups(fun.groups, forms)
         check_rebind() && verify_rebind(groups, functional_groups(forms, U, D, fun.regions, fun.rmap, fun.groups, copy(fb), SkeletonData[],
                                                                   fun.skel), "functional")
-        # same structure: the compiled terms keep their type; the part Gridap sums may change it
-        T = isempty(fb) ? T0 : functional_type(forms, f, U, fb, space_value_type(field_spaces(U)))
-        isempty(fb) || _check_functional(Any[], Tuple{Any,String}[], fun.reduce, T)
+        # same structure: the compiled terms keep their type; the part Gridap sums, the skipped integrals and a complex
+        # type that came from them may change it
+        other = !isempty(fb) || !isempty(skipped) || T0 !== Float64
+        T = other ? functional_type(forms, f, U, fb, space_value_type(field_spaces(U)), skipped) : T0
+        other && _check_functional(Any[], Tuple{Any,String}[], fun.reduce, T)
         return KernelFunctional{typeof(f),US,T}(f, U, fun.regions, fun.rmap, groups, fun.reduce, fun.nthreads, fun.cache_aux, fun.fallback,
                                                 fun.skel, fun.signed, sig)
     end
-    T = functional_type(forms, f, U, fb, space_value_type(field_spaces(U)))
+    T = functional_type(forms, f, U, fb, space_value_type(field_spaces(U)), skipped)
     skel = SkeletonData[]
     groups = functional_groups(forms, U, D, fun.regions, fun.rmap, fun.groups, fb, skel, fun.skel)
     _check_functional(groups, fb, fun.reduce, T)
@@ -155,15 +158,19 @@ end
 
 """
 Type of the integrand of a functional, `Float64` or `ComplexF64` (or a clear error): inferred from the terms the kernels
-read (the unknown complex on complex spaces, `functional_node_type`) and from the contributions Gridap sums (`fb`).
+read (the unknown complex on complex spaces, `functional_node_type`) and from the contributions Gridap sums (`fb`) and,
+on complex spaces, the integrals skipped on triangulations without cells (`skipped`, see `capture`), whose types Gridap
+gives: the type does not depend on whether a triangulation has cells. On real spaces the type is `Float64` and the
+skipped integrals are not evaluated.
 """
-function functional_type(forms::Vector{Form}, f, U, fb, Tv)
+function functional_type(forms::Vector{Form}, f, U, fb, Tv, skipped=Any[])
     if Tv === Float64
         (has_complex_output(forms) || (!isempty(fb) && fallback_value_type(f, U, fb, Tv) !== Float64)) &&
             throw(ArgumentError("HyperFEMKernels: the integrand of the functional is complex: use FE spaces with complex values " *
                                 "(`TestFESpace(...; vector_type = Vector{ComplexF64})`)"))
         return Float64
     end
+    isempty(skipped) || (fb = vcat(fb, Tuple{Any,String}[(t, "") for t in skipped]))
     T = mapreduce(fm -> mapreduce(t -> functional_node_type(t.expr), promote_type, fm.terms; init=Float64), promote_type, forms;
                   init=Float64)
     isempty(fb) || (T = promote_type(T, fallback_value_type(f, U, fb, Tv)))

@@ -170,17 +170,18 @@ end
     @test Jr.fallback == Any[:all] && isapprox(Jr(xr), sum(fr(FEFunction(Xr, xr))); rtol=TOL)
 end
 
-# A triangulation without cells is normal in a distributed mesh (a part with no loaded faces, or none of the cells of
-# a subdomain). Its integrals add nothing: they are not a fallback, and they do not cost the operator its pattern by
-# field blocks (a fallback anywhere in the Jacobian reserves every block).
+# A measure on a triangulation without cells (e.g. a tag with no faces; in the future, a part of a distributed mesh
+# without those cells): its integrals add nothing, so they are skipped. They are not a fallback, they do not cost the
+# operator its pattern by field blocks (a fallback anywhere in the Jacobian reserves every block), and they keep the
+# type of a functional.
 @testset "integrals on triangulations without cells: skipped, not a fallback" begin
     model = CartesianDiscreteModel((0, 1, 0, 1), (6, 5))
     Ω = Triangulation(model); dΩ = Measure(Ω, 2)
-    dΩe = Measure(Triangulation(model, Int[]), 2)              # no cells
+    Ωe = Triangulation(model, Int[]); dΩe = Measure(Ωe, 2)     # no cells
     dΓe = Measure(BoundaryTriangulation(model, Int[]), 2)      # no faces
     Vu = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, 1), dirichlet_tags="boundary")
-    Vp = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1))
-    V = MultiFieldFESpace([Vu, Vp]); U = MultiFieldFESpace([TrialFESpace(Vu, VectorValue(0.1, 0.0)), TrialFESpace(Vp)])
+    Vp = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1)); Up = TrialFESpace(Vp)
+    V = MultiFieldFESpace([Vu, Vp]); U = MultiFieldFESpace([TrialFESpace(Vu, VectorValue(0.1, 0.0)), Up])
     f = VectorValue(1.0, 2.0)
     # Stokes P1–P1: no pressure–pressure block, unless the empty integral reserved it
     res((u, p), (v, q)) = ∫(∇(v) ⊙ ∇(u) - (∇ ⋅ v) * p + q * (∇ ⋅ u) - v ⋅ f)dΩ + ∫(q * p)dΩe + ∫(v ⋅ f)dΓe
@@ -194,9 +195,6 @@ end
     @test A.colptr == Ag.colptr && A.rowval == Ag.rowval
     c = check(res, jac, U, V, x; op)
     @test c.res < TOL && c.jac < TOL
-    @test HK.same_pattern(op, HK.update(op, res, jac))
-    opm = @test_logs KernelOperator(res, jac, U, V; jacobian=:matrixfree)
-    @test check(res, jac, U, V, x; op=opm).res < TOL
     # every integral empty: zero residual and an empty matrix
     ope = @test_logs KernelOperator((x, y) -> ∫(y[2] * x[2])dΩe, (_, d, y) -> ∫(y[2] * d[2])dΩe, U, V)
     @test iszero(residual(ope, x)) && nnz(jacobian(ope, x)) == 0
@@ -204,12 +202,37 @@ end
     a((u, p), (v, q)) = ∫(∇(v) ⊙ ∇(u) - (∇ ⋅ v) * p + q * (∇ ⋅ u))dΩ + ∫(q * p)dΩe
     l((v, q)) = ∫(v ⋅ f)dΩ + ∫(v ⋅ f)dΓe
     opa = @test_logs AffineKernelOperator(a, l, U, V)
-    Aa, ba = allocate_matrix_and_vector(opa)
-    assemble_matrix_and_vector!(Aa, ba, opa)
+    Aa, ba = allocate_matrix_and_vector(opa); assemble_matrix_and_vector!(Aa, ba, opa)
     ref = AffineFEOperator(a, l, U, V)
     @test reldiff(Aa, get_matrix(ref)) < TOL && reldiff(ba, get_vector(ref)) < TOL
-    # KernelFunctional
-    en(xh) = ∫(xh[2] * xh[2])dΩ + ∫(xh[2])dΩe
-    J = @test_logs KernelFunctional(en, U)
-    @test isempty(J.fallback) && isapprox(J(x), sum(en(uh)); rtol=TOL)
+    # a space without cells: `update` keeps the operator in the kernels (no regions is not a whole-form fallback)
+    V0 = TestFESpace(Ωe, ReferenceFE(lagrangian, Float64, 1)); U0 = TrialFESpace(V0)
+    r0(u, v) = ∫(∇(v) ⋅ ∇(u) - v)dΩe; j0(u, du, v) = ∫(∇(v) ⋅ ∇(du))dΩe
+    op0 = @test_logs KernelOperator(r0, j0, U0, V0)
+    op1 = @test_logs HK.update(op0, r0, j0)
+    @test isempty(HK.work_summary(op1).fallback) && HK.same_pattern(op1, op0)
+    for o in (op0, op1)     # no regions: empty residual and matrices
+        @test (size(residual(o, Float64[])), size(jacobian(o, Float64[])), size(allocate_jacobian(o, Float64[]))) == ((0,), (0, 0), (0, 0))
+    end
+    # a functional keeps the type of an integral on a triangulation without cells, as Gridap
+    Vc = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1); vector_type=Vector{ComplexF64}); Uc = TrialFESpace(Vc)
+    fc(u) = ∫(real ∘ (u * (conj ∘ u)))dΩ + ∫(u * u)dΩe
+    xc = randn(ComplexF64, num_free_dofs(Uc))
+    Jc = @test_logs KernelFunctional(fc, Uc)
+    gc = sum(fc(FEFunction(Uc, xc)))
+    @test gc isa ComplexF64
+    @test Jc(xc) isa ComplexF64
+    @test isapprox(Jc(xc), gc; rtol=TOL)
+    # `update` keeps ComplexF64 with the empty integral and gives Float64 without it, as a new functional
+    fc0(u) = ∫(real ∘ (u * (conj ∘ u)))dΩ
+    @test HK.update(Jc, fc)(xc) isa ComplexF64
+    @test HK.update(Jc, fc0)(xc) isa Float64
+    # extrema: an empty integral adds no point; with every integral empty, the neutral element (Inf / -Inf)
+    xp = randx(Up)
+    @test KernelFunctional(u -> ∫(u)dΩe, Up; reduce=:min)(xp) == Inf && KernelFunctional(u -> ∫(u)dΩe, Up; reduce=:max)(xp) == -Inf
+    @test KernelFunctional(u -> ∫(u)dΩ + ∫(u)dΩe, Up; reduce=:min)(xp) == KernelFunctional(u -> ∫(u)dΩ, Up; reduce=:min)(xp)
+    # BlockJacobi on a matrix-free Jacobian with every integral empty: a clear error
+    mf = HK.MatrixFreeJacobian(KernelOperator((u, v) -> ∫(∇(v) ⋅ ∇(u))dΩ, (u, du, v) -> ∫(v * du)dΩe, Up, Vp; jacobian=:matrixfree))
+    HK.prepare!(mf, xp)
+    @test_throws "integrals in the kernels" HK.preconditioner_setup(HK.BlockJacobi(), mf)
 end

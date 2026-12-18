@@ -974,12 +974,13 @@ update_residual(op::KernelOperator, res) = update_forms(op, res, op.jac, true)
 
 "The operator of `update` (`keepjac = false`) or of `update_residual` (`keepjac = true`: `jac` is `op.jac`, not read again)."
 function update_forms(op::KernelOperator, res, jac, keepjac::Bool)
-    if isempty(op.regions)           # assembled entirely by Gridap (`gridap_operator`)
+    # no regions: assembled entirely by Gridap (`gridap_operator`), or spaces without cells (compiled below: no groups)
+    why = isempty(op.regions) ? unsupported_spaces(field_spaces(op.U), field_spaces(op.V)) : nothing
+    if why !== nothing
         bump!(:update_full)
         keepjac && return KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, op.regions, op.rmap, op.rgroups, op.jgroups, op.pattern,
                                          op.colors, op.nthreads, op.cache_aux, op.linear_maps, op.fallback, op.skel, op.signed, op.jacobian,
                                          op.rsig, op.jsig, op.dvals)   # the same Jacobian: its pattern is kept
-        why = something(unsupported_spaces(field_spaces(op.U), field_spaces(op.V)), "unsupported spaces")
         return gridap_operator(res, jac, op.U, op.V, why, op.fallback.assem, op.nthreads, op.cache_aux, op.linear_maps, op.jacobian)
     end
     D = num_point_dims(get_triangulation(field_spaces(op.U)[1]))

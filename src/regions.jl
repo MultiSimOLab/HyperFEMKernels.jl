@@ -6,8 +6,8 @@
 
 """
 Whether the operator compiles by regions (`region_groups`): several regions, or one region without every field (a
-field whose space has no cells, e.g. a part of a distributed mesh without that subdomain). A field without cells is
-in no region and keeps its place among the fields (its dofs, none, and its Dirichlet values).
+field whose space has no cells, e.g. a space on a tag with no cells; in the future, a part of a distributed mesh without
+that subdomain). A field without cells is in no region and keeps its place among the fields (its dofs, none, and its Dirichlet values).
 """
 by_regions(regions::Vector{Region}, nf::Int) = length(regions) > 1 || (length(regions) == 1 && length(regions[1].fields) < nf)
 
