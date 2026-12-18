@@ -269,6 +269,54 @@ spaces conjugates the Dirichlet values under a `'` on the unknown, as Gridap's `
 With HyperFEM, `StaticLinearModel(l, a, U, V, bc; backend = :compiled)` assembles the linear system with the
 compiled backend.
 
+### Constraints between dofs (hanging nodes)
+
+On a mesh with hanging nodes the space is an ordinary Gridap space on the flat model, and the dofs on the hanging
+edges are tied to the dofs of the coarse edge by linear constraints `x[s] = Σ w x[m]` (masters free or Dirichlet).
+With `constraints = c` the operator gives the condensed system directly, on the full vector:
+
+```julia
+using HyperFEM.MeshAdaptation                       # MeshForest, adapt_mesh!, discrete_model, hanging_constraints
+model = discrete_model(forest)
+V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags = "boundary")
+U = TrialFESpace(V, g)
+c = hanging_constraints(forest, V)
+
+op = AffineKernelOperator(a, l, U, V; constraints = c)
+A, b = allocate_matrix_and_vector(op)
+assemble_matrix_and_vector!(A, b, op)               # Ā = Cᵀ K C, b̄ = Cᵀ (b − K x⁰)
+x = HyperFEMKernels.fill_slaves!(A \ b, op)          # the solve gives x[slaves] = 0; fill them
+
+op = KernelOperator(res, jac, U, V; constraints = c)   # nonlinear: any Newton on the operator, then fill_slaves!
+```
+
+The operator evaluates the forms at the state with the slaves filled from the masters and the Dirichlet values of `U`
+at the call (`x[slaves]` is not read), so `residual!` gives `Cᵀ r` and `jacobian!` `Cᵀ J C`, and a Newton method
+needs nothing else; call `fill_slaves!(x, op)` after the solve (`homogeneous = true` for an increment). The slave rows
+and columns hold only a diagonal: by default the mean of the assembled slave diagonals of each field (positive, the
+scale of the problem), or `slave_diagonal = d` (a number or one per field; `0` for a mass matrix). The sparsity
+pattern holds the master–master entries the condensation adds (about 1–6 % more nonzeros for 1–5 % slaves, the
+source entries staying as explicit zeros); the condensation is a stored list of sums run in place after assembly,
+the same with any number of threads. The constraints are any object with the fields `slaves`, `masters` and
+`weights` of a [`HyperFEMKernels.DofConstraints`](@ref) (one per field of a multi-field space, `nothing` for a field
+without them); masters and slaves are dofs of the same field, and no master is a slave. `update` keeps them.
+
+Cost on our machine (Mac M5 Max, Julia 1.13, 2D, hanging nodes from HyperFEM's refinement), `jacobian!` + `residual!`
+with constraints over the same operator without them:
+
+| Case | 1 thread | 4 threads |
+|---|---|---|
+| nonlinear Poisson Q2, 306k dofs, refinement front (0.75 % slaves) | 1.005 | 0.98 |
+| nonlinear Poisson Q2, 230k dofs, 3.9 % slaves | 1.02 | 1.10 |
+| neo-Hookean Q1, 153k dofs, front (1.0 % slaves) / 115k dofs, 5.2 % slaves | 1.00 / 1.01 | 1.01 / 1.02 |
+| linear vector Laplacian Q2, 612k dofs, front | 1.05 | 1.06 |
+| linear vector Laplacian Q2, 280k dofs, 5.2 % slaves | 1.28 | 1.35 |
+
+A linear form with constant coefficients assembles its Jacobian as a scatter of element matrices (a fraction of a
+nanosecond per nonzero), so the condensation is a larger share there; such a matrix is assembled once. Gridap's own
+`FESpaceWithLinearConstraints` takes 3–30 times as long as the constrained operator on these cases. Building the
+pattern with the fill takes about three times the build without constraints (once per mesh).
+
 ### Multi-field problems
 
 Multi-field weak forms are written as in Gridap. Electromechanics with HyperFEM's constitutive
@@ -439,6 +487,8 @@ update_state!(KernelUpdater(upd), A, F ∘ ∇(uh)', F ∘ ∇(uh⁻)')   # same
   a warning, an integral that uses a field on cells where its space is not defined (it takes the field as zero there)
   and the whole functional when the kernels cannot number the fields by regions (H(div) fields on different
   subdomains, cells of several types).
+- Constraints between dofs: assembled Jacobians only (not with `jacobian = :matrixfree`, so not with the matrix-free
+  solver or p-multigrid yet); masters in the field of their slave; no chains (a master that is a slave).
 - p-multigrid for single-field problems; multi-field (u, φ) saddle points need a block smoother and
   are not covered yet (use `LaggedAssembled` with HyperFEM's block preconditioners).
 - Shared-memory parallelism (threads). Distributed runs with GridapDistributed and GPU execution

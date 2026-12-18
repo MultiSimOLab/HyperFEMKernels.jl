@@ -133,7 +133,7 @@ end
 
 """
     AffineKernelOperator(a, l, U, V; nthreads = Threads.nthreads(), linear_maps = true, cache_aux = false,
-                         jacobian = :assembled)
+                         jacobian = :assembled, constraints = nothing, slave_diagonal = nothing)
 
 Compiled operator of the linear problem `a(u, v) = l(v)`, with Gridap's names and semantics (`AffineFEOperator`):
 `allocate_matrix_and_vector(op)` returns `(A, b)`, and `assemble_matrix_and_vector!(A, b, op)` assembles the matrix
@@ -156,6 +156,11 @@ so nothing is counted twice. The vector costs the load and, on the cells and fac
 their element matrix already computed for `A`. A repeated `assemble_matrix_and_vector!` with one thread allocates
 nothing when the auxiliary data is evaluated by the engine and nothing is assembled by Gridap.
 
+`constraints` (as in `KernelOperator`): `assemble_matrix_and_vector!` gives the condensed system, `Ā = Cᵀ K C` (slave
+rows and columns with only a diagonal) and `b̄ = Cᵀ (b − K x⁰)`, where `x⁰` holds the Dirichlet part of the slaves;
+`A \\ b` gives zero slaves and `fill_slaves!(x, op)` their values. `assemble_matrix!` gives `Ā` and `assemble_vector!`
+`Cᵀ l`.
+
 `jacobian = :matrixfree` is an error: the lift needs the Dirichlet columns of the matrix. For a matrix-free solve
 use a `KernelOperator` of the residual `a(u, v) − l(v)` with `jacobian = :matrixfree` (real spaces).
 
@@ -177,13 +182,13 @@ struct AffineKernelOperator{A,L,O<:KernelOperator,T}
 end
 
 function AffineKernelOperator(a, l, U::FESpace, V::FESpace; nthreads::Int=Threads.nthreads(), linear_maps::Bool=true,
-                              cache_aux::Bool=false, jacobian::Symbol=:assembled)
+                              cache_aux::Bool=false, jacobian::Symbol=:assembled, constraints=nothing, slave_diagonal=nothing)
     jacobian === :assembled ||
         throw(ArgumentError("HyperFEMKernels: AffineKernelOperator assembles its matrix (jacobian = :assembled; got :$jacobian): " *
                             "the Dirichlet lift needs the matrix. For a matrix-free solve use " *
                             "KernelOperator((u, v) -> a(u, v) - l(v), (u, du, v) -> a(du, v), U, V; jacobian = :matrixfree)"))
     check_arity(a, l)
-    op = KernelOperator(AffineResidual(l), AffineJacobian(a), U, V; nthreads, cache_aux, linear_maps)
+    op = KernelOperator(AffineResidual(l), AffineJacobian(a), U, V; nthreads, cache_aux, linear_maps, constraints, slave_diagonal)
     x0 = zero_initial_guess(op)
     masks = dirichlet_masks(op.regions)
     AffineKernelOperator(a, l, op, x0, masks, DirichletLift(similar(x0, 0), masks))
@@ -266,7 +271,25 @@ function FESpaces.assemble_matrix_and_vector!(A::SparseMatrixCSC, b::AbstractVec
         run_cells!(Val(:jac), lift, nonzeros(A), kop, g, x, dvals)
     end
     fallback_affine!(A, b, op)
+    c = kop.condensation
+    c === nothing || condense_affine!(A, b, kop, c, dvals)
     (A, b)
+end
+
+"The condensed system of an affine operator: `b ← Cᵀ (b − A x⁰)` with `x⁰` the Dirichlet part of the slaves, then `A`."
+function condense_affine!(A::SparseMatrixCSC, b::AbstractVector, kop::KernelOperator, c::Condensation, dvals)
+    x0 = fill_slaves!(fill!(c.xf, 0), c, dvals, false)      # zero masters: only the Dirichlet part
+    nz, rv, cp = nonzeros(A), rowvals(A), SparseArrays.getcolptr(A)
+    @inbounds for s in c.slaves
+        v = x0[s]
+        iszero(v) && continue
+        for q in cp[s]:cp[s+1]-1
+            b[rv[q]] -= nz[q] * v
+        end
+    end
+    condense_vector!(b, c)
+    condense_matrix!(nz, kop.pattern.plan::CondensationPlan, c)
+    nothing
 end
 
 """
@@ -315,3 +338,16 @@ function Base.show(io::IO, op::AffineKernelOperator)
     show(io, op.op)
     print(io, ")")
 end
+
+"""
+    fill_slaves!(x, op; homogeneous = false) -> x
+
+Write into the slave dofs of the free vector `x` the values their constraints give from the masters and the
+Dirichlet values of the trial space of `op` at the call (`homogeneous = true`: without them, for increments). Call it
+after a solve with the condensed system of `op` (which gives `x[s] = 0`) and before reading `x` elsewhere. Nothing to
+do for an operator without constraints.
+"""
+fill_slaves!(x::AbstractVector, op::KernelOperator; homogeneous::Bool=false) =
+    op.condensation === nothing ? x : fill_slaves!(x, op.condensation, refresh_dirichlet_values!(op), homogeneous)
+
+fill_slaves!(x::AbstractVector, op::AffineKernelOperator; homogeneous::Bool=false) = fill_slaves!(x, op.op; homogeneous)

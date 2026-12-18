@@ -463,9 +463,52 @@ function group_affine()
     isdefined(HK, :AffineKernelOperator) && affine_load_case!("affine/load", a, mkl, U, V)
 end
 
+# --- constraints between dofs (hanging nodes): the condensed residual and Jacobian against Gridap's
+# FESpaceWithLinearConstraints. A base without constraints assembles the same forms without them, so branch/main is
+# the cost of the condensation (the norms differ and are not compared). Constraints written by hand on a Cartesian mesh:
+# every `every`-th free dof is a slave of two free dofs and a Dirichlet dof.
+has_constraints() = isdefined(HK, :fill_slaves!)
+function handmade_constraints(U, every)
+    slaves = Int32.(every:every:num_free_dofs(U)-3)
+    (slaves=slaves, masters=Gridap.Arrays.Table([Int32[s - 1, s + 3, -1] for s in slaves]),
+     weights=Gridap.Arrays.Table([[0.5, 0.25, 0.25] for _ in slaves]))
+end
+function constrained_cases!(prefix, res, jac, U, V, g, every)
+    c = handmade_constraints(U, every)
+    Vc = FESpaceWithLinearConstraints(c.slaves, c.masters, c.weights, V)
+    gop = get_algebraic_operator(FEOperator(res, jac, TrialFESpace(Vc, g), Vc))
+    xg = zeros(num_free_dofs(Vc))
+    kop = has_constraints() ? KernelOperator(res, jac, U, V; constraints=c) : KernelOperator(res, jac, U, V)
+    x = copy(get_free_dof_values(interpolate(g, U)))
+    bg = allocate_residual(gop, xg); Ag = allocate_jacobian(gop, xg)
+    bk = allocate_residual(kop, x); Ak = allocate_jacobian(kop, x)
+    info = op_info(kop)
+    add!("$prefix/residual", :call, () -> residual!(bg, gop, xg), () -> residual!(bk, kop, x); info, exact=true)
+    add!("$prefix/jacobian", :call, () -> jacobian!(Ag, gop, xg), () -> jacobian!(Ak, kop, x); info, exact=true)
+end
+function group_constraints()
+    # neo-Hookean Q1 2D, 1 % slaves (a refinement front)
+    m = CartesianDiscreteModel((0, 1, 0, 1), (256, 256)); dΩ = Measure(Triangulation(m), 2)
+    V = TestFESpace(m, ReferenceFE(lagrangian, VectorValue{2,Float64}, 1); dirichlet_tags="boundary")
+    g(x) = VectorValue(0.01x[1], 0.02x[2] * x[1]); U = TrialFESpace(V, g)
+    I2 = one(TensorValue{2,2,Float64})
+    P(H) = (F = I2 + H; Fi = inv(F)'; (F - Fi) + 2.0 * log(det(F)) * Fi)
+    dP(H, dH) = (F = I2 + H; Fi = inv(F); dH + Fi' ⋅ dH' ⋅ Fi' + 2.0 * tr(Fi ⋅ dH) * Fi' - 2.0 * log(det(F)) * (Fi' ⋅ dH' ⋅ Fi'))
+    res(u, v) = ∫(∇(v) ⊙ (P ∘ ∇(u)))dΩ
+    jac(u, du, v) = ∫(∇(v) ⊙ (dP ∘ (∇(u), ∇(du))))dΩ
+    constrained_cases!("constraints/neohookean_q1", res, jac, U, V, g, 97)
+    # linear vector Laplacian Q2 2D, 5 % slaves: the Jacobian is a scatter of class matrices (an accepted exception)
+    ml = CartesianDiscreteModel((0, 1, 0, 1), (160, 160)); dΩl = Measure(Triangulation(ml), 4)
+    Vl = TestFESpace(ml, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2); dirichlet_tags="boundary")
+    gl(x) = VectorValue(x[1], 1 - x[2]); Ul = TrialFESpace(Vl, gl)
+    resl(u, v) = ∫(∇(v) ⊙ ∇(u) - VectorValue(1.0, 0.0) ⋅ v)dΩl
+    jacl(u, du, v) = ∫(∇(v) ⊙ ∇(du))dΩl
+    constrained_cases!("constraints/vlaplace_q2", resl, jacl, Ul, Vl, gl, 19)
+end
+
 include(joinpath(@__DIR__, "groups.jl"))
 const GROUPS = [("sims", group_sims), ("em", group_em), ("visco", group_visco), ("forms", group_forms),
                 ("pattern", group_pattern), ("aorta_p1p1", group_aorta_p1p1), ("aorta_p2p1", group_aorta_p2p1),
                 ("hmre_vacuum_2d", group_hmre2d), ("complex", group_complex), ("subdomains", group_subdomains),
-                ("affine", group_affine)]
+                ("affine", group_affine), ("constraints", group_constraints)]
 @assert [g for (g, _) in GROUPS] == GROUP_NAMES

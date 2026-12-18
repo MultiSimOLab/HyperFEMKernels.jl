@@ -342,8 +342,9 @@ mutable struct Sparsity
     spec::Any                    # `BlockSpec` the pattern is built from, or `nothing` (every block on every cell)
     const checked::Vector{NTuple{2,WeakRef}}   # (colptr, rowval) of matrices known to have this pattern (`check_matrix`)
     const lock::ReentrantLock
+    plan::Any                    # `CondensationPlan` of the constraints of the operator, or `nothing`
 end
-Sparsity(spec=nothing) = Sparsity(nothing, Matrix{Int32}[], spec, NTuple{2,WeakRef}[], ReentrantLock())
+Sparsity(spec=nothing) = Sparsity(nothing, Matrix{Int32}[], spec, NTuple{2,WeakRef}[], ReentrantLock(), nothing)
 
 """
 Check that `A` has the sparsity pattern of `p` (built) before writing its nonzeros through the positions of `p`.
@@ -452,7 +453,7 @@ end
 
 """
     KernelOperator(res, jac, U, V; nthreads = Threads.nthreads(), cache_aux = false, linear_maps = true,
-                   jacobian = :assembled)
+                   jacobian = :assembled, constraints = nothing, slave_diagonal = nothing)
 
 Gridap `NonlinearOperator` that assembles `res(u, v)` and `jac(u, du, v)` with fused, threaded
 kernels. `res` and `jac` are written as for Gridap's `FEOperator`. Use [`update`](@ref) to change
@@ -502,6 +503,15 @@ closure over a `Ref`, a mutable struct or a global) — call `update(op, res, ja
 previous value until then (the linear maps, for instance, evaluate their coefficients when the operator is built or
 updated), while Gridap reads it at every assembly.
 
+`constraints`: linear constraints between dofs, as hanging nodes give (a [`DofConstraints`](@ref) or any object with
+its fields; one per field of a multi-field space, `nothing` for a field without them). The operator is then the
+condensed one: at a state `x` it evaluates the forms at `x` with the slaves filled (`x[slaves]` is not read and `x`
+is not modified), and `residual!` gives `Cᵀ r` and `jacobian!` `Cᵀ J C`, with zero slave entries in the residual and
+slave rows and columns that hold only a diagonal (`slave_diagonal`: a number or one per field, `0` for a mass
+matrix; by default the mean of the assembled slave diagonals of each field, before condensing). A solve on the full
+vector gives zero slaves: [`fill_slaves!`](@ref) gives their values. The pattern holds the master–master entries the
+condensation adds. Masters and slaves are dofs of the same field. Not with `jacobian = :matrixfree` yet.
+
 Not reentrant: the element buffers live in the compiled groups (`GroupWork`) and are shared by the
 operators that `update` derives through its fast path, so the same operator, or two operators derived
 from the same one, must not be assembled from two tasks at the same time (each assembly is threaded
@@ -532,6 +542,7 @@ mutable struct KernelOperator{R,J,US,VS} <: NonlinearOperator   # mutable: passe
     const rsig::Any                        # structural signatures of the captured residual and Jacobian (`signature`; cheap `update`)
     const jsig::Any
     const dvals::AbstractVector            # Dirichlet values of each field, refilled at every assembly (`refresh_dirichlet_values!`)
+    const condensation::Union{Nothing,Condensation{Float64},Condensation{ComplexF64}}   # constraints between dofs (`constraints.jl`)
 end
 
 "The Dirichlet values of each field of the trial space, refilled in the operator's vector (no allocation)."
@@ -865,9 +876,12 @@ function warn_fallback(kind, list)
 end
 
 function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.nthreads(), cache_aux::Bool=false,
-                        linear_maps::Bool=true, jacobian::Symbol=:assembled)
+                        linear_maps::Bool=true, jacobian::Symbol=:assembled, constraints=nothing, slave_diagonal=nothing)
     jacobian in (:assembled, :matrixfree) || throw(ArgumentError("HyperFEMKernels: jacobian must be :assembled or :matrixfree (got :$jacobian)"))
     check_nthreads(nthreads)
+    cond = condensation(constraints, slave_diagonal, U, V, eltype(get_vector_type(U)))
+    cond !== nothing && jacobian === :matrixfree &&
+        throw(ArgumentError("HyperFEMKernels: jacobian = :matrixfree is not available yet with constraints between dofs"))
     Us, Vs = field_spaces(U), field_spaces(V)
     length(Us) == length(Vs) || error("HyperFEMKernels: test and trial spaces have different numbers of fields")
     if U isa MultiFieldFESpace
@@ -878,7 +892,7 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     D = num_point_dims(trian)         # physical dimension (the cells may be lower-dimensional: manifold, see `GeoTable`)
     check_same_model(vcat(collect(Us), collect(Vs)))
     why = unsupported_spaces(Us, Vs)
-    why === nothing || return gridap_operator(res, jac, U, V, why, SparseMatrixAssembler(U, V), nthreads, cache_aux, linear_maps, jacobian)
+    why === nothing || return gridap_operator(res, jac, U, V, why, SparseMatrixAssembler(U, V), nthreads, cache_aux, linear_maps, jacobian, cond)
     regions, rmap, nrows = field_regions(Us, Vs)          # regions.jl: one region when every field is on every cell
     one = !by_regions(regions, length(Us)) && !isempty(regions)   # every field on every cell
     fields, ndl = one ? (regions[1].fields, regions[1].ndl) : (FieldLayout[], 0)
@@ -903,7 +917,7 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     fb = Fallback(rfb, jfb, SparseMatrixAssembler(U, V))
     pattern = Sparsity(isempty(fb.jtrians) ? block_spec(jforms, jgroups, length(Us), regions) : nothing)
     op = KernelOperator(res, jac, U, V, fields, ndl, regions, rmap, rgroups, jgroups, pattern, colors, nthreads, cache_aux, linear_maps, fb, skel,
-                        signed, jacobian, rsig, jsig, initial_dirichlet_values(U))
+                        signed, jacobian, rsig, jsig, initial_dirichlet_values(U), cond)
     eager_pattern(op) && build_pattern!(op)
     op
 end
@@ -920,13 +934,13 @@ An operator whose residual and Jacobian are assembled entirely by Gridap (hybrid
 warning), for spaces the engine cannot compile (`unsupported_spaces`): no fields, groups or colours; the sparsity pattern
 is Gridap's, built for the forms given.
 """
-function gridap_operator(res, jac, U, V, why::String, assem, nthreads, cache_aux, linear_maps, jacobian)
+function gridap_operator(res, jac, U, V, why::String, assem, nthreads, cache_aux, linear_maps, jacobian, cond)
     fb = Tuple{Any,String}[(:all, why)]
     warn_fallback("residual", fb); warn_fallback("Jacobian", fb)
     sig = signature(Form[], fb)
     op = KernelOperator(res, jac, U, V, FieldLayout[], 0, Region[], RegionMap(), Any[], Any[], Sparsity(nothing), Vector{Int32}[], nthreads, cache_aux,
                         linear_maps, Fallback(fb, fb, assem), SkeletonData[], false, jacobian, sig, sig,
-                        initial_dirichlet_values(U))
+                        initial_dirichlet_values(U), cond)
     jacobian === :assembled && build_pattern!(op)
     op
 end
@@ -980,8 +994,9 @@ function update_forms(op::KernelOperator, res, jac, keepjac::Bool)
         bump!(:update_full)
         keepjac && return KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, op.regions, op.rmap, op.rgroups, op.jgroups, op.pattern,
                                          op.colors, op.nthreads, op.cache_aux, op.linear_maps, op.fallback, op.skel, op.signed, op.jacobian,
-                                         op.rsig, op.jsig, op.dvals)   # the same Jacobian: its pattern is kept
-        return gridap_operator(res, jac, op.U, op.V, why, op.fallback.assem, op.nthreads, op.cache_aux, op.linear_maps, op.jacobian)
+                                         op.rsig, op.jsig, op.dvals, op.condensation)   # the same Jacobian: its pattern is kept
+        return gridap_operator(res, jac, op.U, op.V, why, op.fallback.assem, op.nthreads, op.cache_aux, op.linear_maps, op.jacobian,
+                               op.condensation)
     end
     D = num_point_dims(get_triangulation(field_spaces(op.U)[1]))
     locs = Tuple(fl.loc for fl in op.fields)
@@ -1011,7 +1026,7 @@ function update_forms(op::KernelOperator, res, jac, keepjac::Bool)
         end
         bump!(:update_fast)
         return KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, op.regions, op.rmap, rgroups, jgroups, op.pattern, op.colors, op.nthreads, op.cache_aux,
-                              op.linear_maps, op.fallback, op.skel, op.signed, op.jacobian, rsig, jsig, op.dvals)
+                              op.linear_maps, op.fallback, op.skel, op.signed, op.jacobian, rsig, jsig, op.dvals, op.condensation)
     end
     bump!(:update_full)
     check_value_types(field_spaces(op.U), field_spaces(op.V), rforms, something(jforms, Form[]), op.jacobian, op.signed)
@@ -1039,7 +1054,7 @@ function update_forms(op::KernelOperator, res, jac, keepjac::Bool)
         pattern = same && covers(op.pattern.spec, spec) ? op.pattern : Sparsity(spec)
     end
     newop = KernelOperator(res, jac, op.U, op.V, op.fields, op.ndl, op.regions, op.rmap, rgroups, jgroups, pattern, op.colors, op.nthreads, op.cache_aux,
-                           op.linear_maps, fb, skel, op.signed, op.jacobian, rsig, jsig, op.dvals)
+                           op.linear_maps, fb, skel, op.signed, op.jacobian, rsig, jsig, op.dvals, op.condensation)
     keepjac || (eager_pattern(newop) && build_pattern!(newop))
     if debug_update()
         why = rsig != op.rsig ? "residual: $(signature_diff(rsig, op.rsig))" : "Jacobian: $(signature_diff(jsig, op.jsig))"
@@ -1063,8 +1078,14 @@ function build_pattern!(op::KernelOperator)
     p.A0 === nothing || return p
     bump!(:patterns_built)
     nrows, ncols = sum(num_free_dofs, field_spaces(op.V)), sum(num_free_dofs, field_spaces(op.U))
-    A0, nzpos = sparsity(op.regions, nrows, ncols, fallback_pattern(op.fallback, op.U, op.V, op.jac);
-                         skel=jacobian_skeletons(op.skel, op.jgroups), spec=p.spec)
+    skel = jacobian_skeletons(op.skel, op.jgroups)
+    extra = fallback_pattern(op.fallback, op.U, op.V, op.jac)
+    A0, nzpos = sparsity(op.regions, nrows, ncols, extra; skel, spec=p.spec)
+    c = op.condensation
+    if c !== nothing     # again with the entries the condensation writes (the positions of the cells and facets move)
+        A0, nzpos = sparsity(op.regions, nrows, ncols, fill_pattern(A0, c, extra); skel, spec=p.spec)
+        p.plan = condensation_plan(A0, c, op.nthreads)
+    end
     p.A0, p.nzpos = A0, nzpos
     p
 end
@@ -1260,6 +1281,17 @@ pattern_matrix(A0::SparseMatrixCSC, ::Type{T}) where {T} =
     SparseMatrixCSC(size(A0)..., copy(SparseArrays.getcolptr(A0)), copy(rowvals(A0)), zeros(T, nnz(A0)))
 
 function Algebra.residual!(b::AbstractVector, op::KernelOperator, x::AbstractVector)
+    c = op.condensation
+    c === nothing ? assemble_residual!(b, op, x) : constrained_residual!(b, op, x, c)
+end
+
+function Algebra.jacobian!(A::SparseMatrixCSC, op::KernelOperator, x::AbstractVector)
+    c = op.condensation
+    c === nothing ? assemble_jacobian!(A, op, x) : constrained_jacobian!(A, op, x, c)
+end
+
+"The residual of the forms of `op` at `x`, without the condensation of its constraints."
+function assemble_residual!(b::AbstractVector, op::KernelOperator, x::AbstractVector)
     check_assembly_types(op, b, x)
     fill!(b, 0.0)
     dvals = refresh_dirichlet_values!(op)
@@ -1269,7 +1301,8 @@ function Algebra.residual!(b::AbstractVector, op::KernelOperator, x::AbstractVec
     fallback_residual!(b, op, x)
 end
 
-function Algebra.jacobian!(A::SparseMatrixCSC, op::KernelOperator, x::AbstractVector)
+"The Jacobian of the forms of `op` at `x` in the pattern of `op`, without the condensation of its constraints."
+function assemble_jacobian!(A::SparseMatrixCSC, op::KernelOperator, x::AbstractVector)
     build_pattern!(op)             # positions (cells and facets) exist even if `A` was not allocated by `op`
     check_matrix(A, op.pattern)
     check_assembly_types(op, A, x)

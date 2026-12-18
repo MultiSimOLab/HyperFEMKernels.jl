@@ -42,6 +42,8 @@ mutable struct MatrixFreeJacobian{TP,GD,BF}
 end
 
 function MatrixFreeJacobian(op::KernelOperator)
+    op.condensation === nothing ||
+        throw(ArgumentError("HyperFEMKernels: the matrix-free Jacobian is not available yet with constraints between dofs"))
     by_regions(op.regions, length(field_spaces(op.U))) && single_region(op, "the matrix-free Jacobian")
     value_type(op) === Float64 || throw(ArgumentError("HyperFEMKernels: the matrix-free Jacobian does not support " *
                                                       "complex-valued spaces yet: use `jacobian = :assembled`"))

@@ -70,7 +70,10 @@ complex Dirichlet and Robin data, and a Q2 2D 120² system with a skeleton term 
 `affine`; a base without `AffineKernelOperator`, or whose operator refuses skeleton terms, assembles the same system
 with a `KernelOperator` of `a − l`, `b = −r(0)`), and a new load with the same bilinear form on the elasticity problem,
 `update(op, l)` + `assemble_vector!` against Gridap's `assemble_vector!` (`affine/load`; a base without
-`update(op, l)` calls `update(op, a, l)`). Both
+`update(op, l)` calls `update(op, a, l)`); constraints between dofs (group `constraints`): residual and Jacobian of
+neo-Hookean Q1 2D with 1 % slaves and of a linear vector Laplacian Q2 2D with 5 % slaves (hand-written constraints),
+against Gridap with `FESpaceWithLinearConstraints` (a base without constraints assembles the forms without them, so
+branch/main is the cost of the condensation; the norms are not compared). Both
 processes load the cases from the branch, so that they solve the same problems.
 
 ## How it measures
