@@ -69,7 +69,8 @@ contributions cannot be read are returned in `fallback` with the reason (they ar
 Gridap, see `assembly.jl`): also those where Gridap built its own arrays over the data of a probe
 (a differential operator on an expression with probes, see `ProbeCellData`), so an untranslatable
 integral on one measure does not send the integrals on the other measures to Gridap.
-`(:all, reason)` when the weak form could not be evaluated at all.
+`(:all, reason)` when the weak form could not be evaluated at all. Integrals on triangulations without cells
+are skipped: they add nothing, so they give neither a form nor a fallback.
 """
 function capture(f, args...)
     forms = Form[]
@@ -87,6 +88,7 @@ function capture(f, args...)
     end
     dc isa DomainContribution || error("HyperFEMKernels: the weak form did not return integrals (got $(typeof(dc)))")
     for (trian, arr) in dc.dict
+        num_cells(trian) == 0 && continue   # nothing to integrate (e.g. a part of a distributed mesh without these cells)
         try
             push!(forms, Form(trian, Term[normalise_consts(t) for t in collect_terms(arr, 1.0)]))
         catch err
