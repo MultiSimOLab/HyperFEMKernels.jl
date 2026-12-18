@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Integrals on triangulations without cells are skipped when the weak form is read. Before, each one was a hybrid
+  fallback with a warning (`BoundsError` on the first cell), and a fallback in the Jacobian reserved every block between
+  fields. Such integrals are normal in a distributed mesh: a part without loaded faces, or without cells of a subdomain.
 - `update_residual(op, res)` is declared `public` (HyperFEM uses it for the explicit stages of `TransientModel`), with a
   test of its own and the type of its result documented.
 - Docs: with several Julia threads, set `OPENBLAS_THREAD_TIMEOUT=20` before starting Julia (user guide); the
