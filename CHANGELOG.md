@@ -8,7 +8,7 @@
   diagonal (`slave_diagonal`, by default the mean of the assembled slave diagonals of each field). New public names
   (not exported): `DofConstraints`, `fill_slaves!`. Any object with the fields `slaves`, `masters`, `weights` is
   accepted (HyperFEM's `hanging_constraints`). Without constraints nothing changes (same code path, pattern and
-  results). Not yet with `jacobian = :matrixfree`. New public API, only additions: the next release is 0.3.2.
+  results). Not yet with `jacobian = :matrixfree`. New public API, only additions: version 0.3.2.
 - A measure on a triangulation without cells (e.g. a tag with no faces) is no longer a hybrid fallback: its integrals
   are skipped when the weak form is read, with no warning, and the Jacobian keeps its pattern by field blocks. Before,
   each one was a fallback with a warning (`BoundsError` on the first cell), which reserved every block between fields.
