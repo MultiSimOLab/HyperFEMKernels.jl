@@ -464,11 +464,11 @@ function group_affine()
 end
 
 # --- constraints between dofs (hanging nodes): the condensed residual and Jacobian against Gridap's
-# FESpaceWithLinearConstraints. A base without constraints assembles the same forms without them, so branch/main is
-# the cost of the condensation (the norms differ and are not compared). The linear case uses a mesh with real hanging
-# nodes (HyperFEM's MeshAdaptation); the nonlinear one, constraints written by hand on a Cartesian mesh, shaped as
-# hanging nodes: every `every`-th free dof is a slave of two dofs of the same component in a cell that contains it and
-# of a Dirichlet dof.
+# FESpaceWithLinearConstraints. A base without constraints assembles the same forms without them, another problem: the
+# case is marked as new there (info `new_feature`), and the gate judges it only against Gridap, not against main.
+# The linear case uses a mesh with real hanging nodes (HyperFEM's MeshAdaptation); the nonlinear one, constraints
+# written by hand on a Cartesian mesh, shaped as hanging nodes: every `every`-th free dof is a slave of two dofs of the
+# same component in a cell that contains it and of a Dirichlet dof.
 has_constraints() = isdefined(HK, :fill_slaves!)
 function handmade_constraints(U, every)
     cells = get_cell_dof_ids(U)
@@ -497,6 +497,7 @@ function constrained_cases!(prefix, res, jac, U, V, g, every_or_constraints)
     bg = allocate_residual(gop, xg); Ag = allocate_jacobian(gop, xg)
     bk = allocate_residual(kop, x); Ak = allocate_jacobian(kop, x)
     info = op_info(kop)
+    has_constraints() || (info["new_feature"] = "constraints")   # the base cannot solve this problem: no branch/main verdict
     add!("$prefix/residual", :call, () -> residual!(bg, gop, xg), () -> residual!(bk, kop, x); info, exact=true)
     add!("$prefix/jacobian", :call, () -> jacobian!(Ag, gop, xg), () -> jacobian!(Ak, kop, x); info, exact=true)
 end
