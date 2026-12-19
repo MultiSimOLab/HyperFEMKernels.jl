@@ -1,0 +1,39 @@
+name: Attribution
+# Fails when a commit message, or the title or body of a pull request, credits an AI assistant
+# (Co-Authored-By trailers, Claude-Session trailers and "Generated with Claude ..." lines). Make the job a required status check of `main`
+# so that such a pull request cannot be merged.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  attribution:
+    name: No AI attribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check commit messages and pull request text
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          # Only whole lines in the form the tools write them, so that text about the rule does not match.
+          pattern='^[[:space:]]*(co-authored-by:.*(claude|anthropic)|([^[:alnum:][:space:]]+[[:space:]]*)?generated with \[?(claude|anthropic)|claude-session:)'
+          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then range="$BASE..$HEAD"; else range="$HEAD -n 1"; fi
+          found=0
+          for c in $(git rev-list $range); do
+            if git log -1 --format=%B "$c" | grep -inE "$pattern"; then
+              echo "::error::commit $c credits an AI assistant in its message"; found=1
+            fi
+          done
+          if printf '%s\n%s\n' "$PR_TITLE" "$PR_BODY" | grep -inE "$pattern"; then
+            echo "::error::the pull request title or body credits an AI assistant"; found=1
+          fi
+          exit $found
