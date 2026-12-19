@@ -100,5 +100,6 @@ function Base.show(io::IO, op::KernelOperator)
     nfb = length(op.fallback.rtrians) + length(op.fallback.jtrians)
     nfb > 0 && print(io, ", ", nfb, nfb == 1 ? " part" : " parts", " assembled by Gridap")
     op.jacobian === :matrixfree && print(io, ", matrix-free")
+    op.condensation === nothing || print(io, ", ", length(op.condensation.slaves), " constrained dofs")
     print(io, ")")
 end

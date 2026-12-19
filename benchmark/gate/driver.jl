@@ -235,6 +235,8 @@ pairs_of(nt, id) = sort(unique(x.pair for x in SAMPLES if x.threads == nt && x.i
 function analyse(nt, id)
     info = WORKERS[(nt, 1, "branch")].info[id]
     kind, hasg, exact = info.kind, info.hasg, info.exact
+    # a case the base cannot compute (a new feature: it solves another problem there) has no verdict against main
+    new = occursin("new_feature=", WORKERS[(nt, 1, "main")].info[id].info)
     ps = pairs_of(nt, id)
     tm = Float64[]; tb = Float64[]; gm = Float64[]; gb = Float64[]
     rat = Float64[]; ctl = Float64[]; parb = Float64[]; parm = Float64[]
@@ -254,7 +256,7 @@ function analyse(nt, id)
     est, lo, hi = interval(rat)
     lim = regress_limit(id, nt, t_main)
     abs_small = kind === :simulation && median(tb) - median(tm) <= 1e-3
-    tv = length(rat) == 1 ? (rat[1] <= suspect_limit(t_main) || abs_small ? :pass : :inconclusive) :
+    tv = new ? :none : length(rat) == 1 ? (rat[1] <= suspect_limit(t_main) || abs_small ? :pass : :inconclusive) :
          abs_small ? :pass : verdict(lo, hi, lim)
     plim = parity_limit(id, nt)
     pv = :none; pest = plo = phi = NaN
@@ -264,7 +266,7 @@ function analyse(nt, id)
     end
     # memory: a FAIL for deterministic bytes (assemblies, products); a warning otherwise (builds, pattern builds and
     # simulations allocate amounts that change between processes running the same code, up to 25 % in the A/A runs)
-    mem_over = bk_b > mem_limit(id, nt, kind, exact, bk_m)
+    mem_over = !new && bk_b > mem_limit(id, nt, kind, exact, bk_m)
     mv = mem_over && exact ? :fail : :pass
     vm = get(VALUES, (nt, 1, "main", id), NaN); vb = get(VALUES, (nt, 1, "branch", id), NaN)
     dv = !isfinite(vm) ? NaN : !isfinite(vb) ? Inf : abs(vb - vm) / max(abs(vm), 1e-300)   # NaN: not compared
@@ -273,7 +275,7 @@ function analyse(nt, id)
     (id=id, threads=nt, kind=kind, hasg=hasg, npairs=length(rat), t_main=t_main, t_branch=median(tb), g_main=hasg ? median(gm) : NaN,
      g_branch=hasg ? median(gb) : NaN, est=est, lo=lo, hi=hi, limit=lim, tv=tv, ctl=isempty(ctl) ? NaN : gmean(ctl),
      par_main=isempty(parm) ? NaN : gmean(parm), pest=pest, plo=plo, phi=phi, plimit=plim, pv=pv, bk_m=bk_m, bk_b=bk_b, bg_m=bg_m, mv=mv,
-     dv=dv, vv=vv, overall=overall, mem_warn=mem_over && !exact)
+     dv=dv, vv=vv, overall=overall, mem_warn=mem_over && !exact, new=new)
 end
 "Suspect after stage 1: worth the extra pairs of stage 2."
 function suspect(nt, id)
@@ -296,6 +298,7 @@ function why(a)
     a.vv === :fail && push!(w, @sprintf("results differ (%.1e)", a.dv))
     a.mem_warn && push!(w, "memory $(fmt_b(a.bk_m)) → $(fmt_b(a.bk_b)) (warning: not deterministic)")
     isempty(w) || a.overall === :pass || return join(w, "; ")
+    a.new && return "ok (new: not compared with main)"
     s = a.est < 0.97 ? @sprintf("ok (%+.0f %%)", 100(a.est - 1)) :
         a.est > 1.03 ? @sprintf("ok (%+.0f %%, under the %.0f %% threshold)", 100(a.est - 1), 100(a.limit - 1)) : "ok"
     isempty(w) ? s : s * "; " * join(w, "; ")

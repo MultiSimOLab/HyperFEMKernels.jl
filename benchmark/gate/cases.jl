@@ -463,9 +463,75 @@ function group_affine()
     isdefined(HK, :AffineKernelOperator) && affine_load_case!("affine/load", a, mkl, U, V)
 end
 
+# --- constraints between dofs (hanging nodes): the condensed residual and Jacobian against Gridap's
+# FESpaceWithLinearConstraints. A base without constraints assembles the same forms without them, another problem: the
+# case is marked as new there (info `new_feature`), and the gate judges it only against Gridap, not against main.
+# The linear case uses a mesh with real hanging nodes (HyperFEM's MeshAdaptation); the nonlinear one, constraints
+# written by hand on a Cartesian mesh, shaped as hanging nodes: every `every`-th free dof is a slave of two dofs of the
+# same component in a cell that contains it and of a Dirichlet dof.
+has_constraints() = isdefined(HK, :fill_slaves!)
+function handmade_constraints(U, every)
+    cells = get_cell_dof_ids(U)
+    comp = Gridap.Arrays.testitem(Gridap.CellData.get_data(get_fe_dof_basis(U))).dof_to_comp   # component of each local dof
+    n = num_free_dofs(U)
+    cell_of, local_of = zeros(Int, n), zeros(Int, n)
+    for (c, ids) in enumerate(cells), (l, d) in enumerate(ids)
+        d > 0 && cell_of[d] == 0 && (cell_of[d] = c; local_of[d] = l)
+    end
+    slaves, masters = Int32[], Vector{Int32}[]
+    for s in every:every:n
+        ids, l = cells[cell_of[s]], local_of[s]
+        same = [ids[k] for k in eachindex(ids) if comp[k] == comp[l] && ids[k] > 0 && ids[k] != s && ids[k] % every != 0]
+        length(same) >= 2 || continue
+        push!(slaves, s); push!(masters, Int32[same[1], same[2], -1])
+    end
+    (slaves=slaves, masters=Gridap.Arrays.Table(masters), weights=Gridap.Arrays.Table([[0.5, 0.25, 0.25] for _ in slaves]))
+end
+function constrained_cases!(prefix, res, jac, U, V, g, every_or_constraints)
+    c = every_or_constraints isa Integer ? handmade_constraints(U, every_or_constraints) : every_or_constraints
+    Vc = FESpaceWithLinearConstraints(c.slaves, c.masters, c.weights, V)
+    gop = get_algebraic_operator(FEOperator(res, jac, TrialFESpace(Vc, g), Vc))
+    xg = zeros(num_free_dofs(Vc))
+    kop = has_constraints() ? KernelOperator(res, jac, U, V; constraints=c) : KernelOperator(res, jac, U, V)
+    x = copy(get_free_dof_values(interpolate(g, U)))
+    bg = allocate_residual(gop, xg); Ag = allocate_jacobian(gop, xg)
+    bk = allocate_residual(kop, x); Ak = allocate_jacobian(kop, x)
+    info = op_info(kop)
+    has_constraints() || (info["new_feature"] = "constraints")   # the base cannot solve this problem: no branch/main verdict
+    add!("$prefix/residual", :call, () -> residual!(bg, gop, xg), () -> residual!(bk, kop, x); info, exact=true)
+    add!("$prefix/jacobian", :call, () -> jacobian!(Ag, gop, xg), () -> jacobian!(Ak, kop, x); info, exact=true)
+end
+function group_constraints()
+    # neo-Hookean Q1 2D, 1 % slaves (a refinement front)
+    m = CartesianDiscreteModel((0, 1, 0, 1), (256, 256)); dΩ = Measure(Triangulation(m), 2)
+    V = TestFESpace(m, ReferenceFE(lagrangian, VectorValue{2,Float64}, 1); dirichlet_tags="boundary")
+    g(x) = VectorValue(1e-4x[1], 2e-4x[2] * x[1]); U = TrialFESpace(V, g)   # small: the hand-written slaves move nodes
+    I2 = one(TensorValue{2,2,Float64})
+    P(H) = (F = I2 + H; Fi = inv(F)'; (F - Fi) + 2.0 * log(det(F)) * Fi)
+    dP(H, dH) = (F = I2 + H; Fi = inv(F); dH + Fi' ⋅ dH' ⋅ Fi' + 2.0 * tr(Fi ⋅ dH) * Fi' - 2.0 * log(det(F)) * (Fi' ⋅ dH' ⋅ Fi'))
+    res(u, v) = ∫(∇(v) ⊙ (P ∘ ∇(u)))dΩ
+    jac(u, du, v) = ∫(∇(v) ⊙ (dP ∘ (∇(u), ∇(du))))dΩ
+    constrained_cases!("constraints/neohookean_q1", res, jac, U, V, g, 97)
+    # linear vector Laplacian Q2 2D on a mesh with real hanging nodes (HyperFEM's MeshAdaptation, HyperFEM ≥ 0.4.3):
+    # 96² base cells refined twice in blobs, 5 % slaves; the Jacobian is a scatter of class matrices (an accepted exception)
+    isdefined(HyperFEM, :MeshAdaptation) || error("group constraints: needs HyperFEM ≥ 0.4.3 (MeshAdaptation)")
+    MA = HyperFEM.MeshAdaptation
+    forest = MA.MeshForest(CartesianDiscreteModel((0, 1, 0, 1), (96, 96)))
+    for l in 1:2
+        centres = map(x -> sum(x) / length(x), get_cell_coordinates(MA.discrete_model(forest)))
+        MA.adapt_mesh!(forest; refine=findall(x -> sin(8π * x[1] / l) * sin(8π * x[2] / l) > 0.3, centres))
+    end
+    ml = MA.discrete_model(forest); dΩl = Measure(Triangulation(ml), 4)
+    Vl = TestFESpace(ml, ReferenceFE(lagrangian, VectorValue{2,Float64}, 2); dirichlet_tags="boundary")
+    gl(x) = VectorValue(x[1], 1 - x[2]); Ul = TrialFESpace(Vl, gl)
+    resl(u, v) = ∫(∇(v) ⊙ ∇(u) - VectorValue(1.0, 0.0) ⋅ v)dΩl
+    jacl(u, du, v) = ∫(∇(v) ⊙ ∇(du))dΩl
+    constrained_cases!("constraints/vlaplace_q2", resl, jacl, Ul, Vl, gl, MA.hanging_constraints(forest, Vl))
+end
+
 include(joinpath(@__DIR__, "groups.jl"))
 const GROUPS = [("sims", group_sims), ("em", group_em), ("visco", group_visco), ("forms", group_forms),
                 ("pattern", group_pattern), ("aorta_p1p1", group_aorta_p1p1), ("aorta_p2p1", group_aorta_p2p1),
                 ("hmre_vacuum_2d", group_hmre2d), ("complex", group_complex), ("subdomains", group_subdomains),
-                ("affine", group_affine)]
+                ("affine", group_affine), ("constraints", group_constraints)]
 @assert [g for (g, _) in GROUPS] == GROUP_NAMES

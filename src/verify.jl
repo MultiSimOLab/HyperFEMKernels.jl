@@ -7,6 +7,8 @@ Assemble residual and Jacobian at the free values `x` with Gridap and with `op`,
 relative differences `(res = ‖b_k - b_g‖/‖b_g‖, jac = ‖A_k - A_g‖/‖A_g‖)`.
 """
 function check(res, jac, U, V, x::AbstractVector; op=KernelOperator(res, jac, U, V))
+    op.condensation === nothing ||
+        throw(ArgumentError("HyperFEMKernels: check compares with Gridap on the spaces without constraints: give the operator without them"))
     x = convert(Vector{eltype(get_vector_type(U))}, x)       # Gridap needs the value type of the spaces
     gop = get_algebraic_operator(FEOperator(res, jac, U, V))
     bg = Algebra.residual(gop, x)
@@ -27,6 +29,8 @@ of the weak form (e.g. a constitutive law that builds dense matrices). Only the 
 the parts assembled by Gridap: an operator assembled entirely by Gridap gives an empty list.
 """
 function allocations(op::KernelOperator, x::AbstractVector)
+    op.condensation === nothing ||
+        throw(ArgumentError("HyperFEMKernels: allocations measures the element kernels: give the operator without constraints"))
     value_type(op) === Float64 || eltype(x) <: Complex ||
         throw(ArgumentError("HyperFEMKernels: the unknowns of an operator on complex FE spaces are complex: use " *
                             "`zero_initial_guess(op)` or a `Vector{ComplexF64}`"))

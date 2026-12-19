@@ -26,6 +26,7 @@ in parallel over the cells. Gridap still owns the mesh, the `FESpace`s, boundary
 - **Threads without allocations** in the element kernels; cheap `update` of load factors and
   parameters without recompiling.
 - **Matrix-free Jacobian** with sum factorisation, matrix-free Newton and p-multigrid.
+- **Constraints between dofs** (hanging nodes of adaptive meshes), condensed in place after assembly.
 - **Scalar functionals** and **internal variables** (`update_state!`) on the same kernels.
 - **Never blocks a simulation:** integrals the engine cannot translate are assembled by Gridap.
 

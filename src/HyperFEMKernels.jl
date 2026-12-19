@@ -17,7 +17,8 @@ Newton method on the matrix-free Jacobian with Krylov.jl and the preconditioner 
 step) with the same kernels (`functionals.jl`). Complex-valued spaces split the real and imaginary parts over the real
 kernels (`complex.jl`); fields on different subdomains are numbered by regions of cells (`regions.jl`).
 `AffineKernelOperator` assembles the matrix and the vector of a linear problem in one pass, with the Dirichlet lift
-of Gridap's `AffineFEOperator` (`affine.jl`).
+of Gridap's `AffineFEOperator` (`affine.jl`). Linear constraints between dofs (hanging nodes) are condensed after
+assembly (`constraints.jl`).
 """
 module HyperFEMKernels
 
@@ -63,6 +64,7 @@ export AffineKernelOperator, allocate_matrix_and_vector, assemble_matrix_and_vec
 
 # Not exported, but part of the API (stable names): diagnostics, and the hooks of the matrix-free solver used by HyperFEM
 public work_summary, counters, reset_counters!, read_env_settings!, same_pattern, forms, update_residual
+public DofConstraints, fill_slaves!
 public MatrixFreeSolverNS, linear_converged, linear_iterations, linear_indefinite, set_tolerance!, tolerance,
        preconditioner_builds, numerical_setup_state, numerical_setup_state!
 
@@ -75,6 +77,7 @@ include("coordfunctions.jl")
 include("linearmaps.jl")
 include("factorforms.jl")
 include("kernels.jl")
+include("constraints.jl")
 include("assembly.jl")
 include("coloring.jl")
 include("regions.jl")
