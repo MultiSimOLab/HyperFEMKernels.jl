@@ -186,6 +186,7 @@ otherwise.
 """
 function block_diagonal!(st::BlockJacobiState, mf::MatrixFreeJacobian; route::Symbol=:auto)
     op = mf.op
+    no_constraints(op, "BlockJacobi (and Chebyshev)")
     route === :auto && (route = blocks_from_tangents_ok(op) ? :tangents : :elements)
     route in (:tangents, :elements) || throw(ArgumentError("HyperFEMKernels: block_diagonal!: route must be :auto, :tangents or :elements"))
     for fb in st.fields

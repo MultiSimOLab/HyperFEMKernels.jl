@@ -320,6 +320,15 @@ nanosecond per nonzero), so the condensation is a larger share there; such a mat
 pattern with the fill and the plan of the condensation takes 1.1–1.7 times the build without constraints at 1–5 %
 slaves (once per mesh). `check` and `allocations` take the operator without constraints.
 
+With `jacobian = :matrixfree` the [`MatrixFreeJacobian`](@ref) is the condensed operator too: `mul!` fills the slaves of
+the increment from its masters, applies the tangent at the state with its slaves filled and condenses the result
+(`Cᵀ J C dx`), with `d · dx[s]` on each slave `s` (`d = slave_diagonal`, or 1: a Krylov solve with a condensed
+right-hand side never reaches the slaves, so the value does not change it). It costs 0–3 % more than the product
+without constraints at 1–3 % slaves, and up to 10–20 % with half the dofs slaves (the filling and the condensation
+run on one thread). `LaggedAssembled` assembles the condensed matrix; `BlockJacobi`, `Chebyshev` and `PMultigrid`
+do not take constraints yet and say so. After a mesh change, `HyperFEMKernels.empty_caches!()` drops the geometry
+tables of the states kept by triangulation (at most eight), so that the old meshes can be freed.
+
 ### Multi-field problems
 
 Multi-field weak forms are written as in Gridap. Electromechanics with HyperFEM's constitutive

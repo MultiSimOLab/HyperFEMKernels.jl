@@ -28,7 +28,9 @@ GroupData{D}(T, iJt, Jt, dV) where {D} = GroupData{D}(T, iJt, Jt, dV, zeros(0, s
 Linear operator `y = J(x) dx` applied without assembling. Call [`prepare!`](@ref) at each new
 state `x`, then use `mul!`/`*` (e.g. inside an iterative solver). Sum factorisation is used for
 fields on quadrilaterals/hexahedra with tensor-product quadrature; other fields use the dense
-shape-function weights.
+shape-function weights. With constraints between dofs (`constraints` of the operator) it is the condensed
+operator: the tangents are evaluated at `x` with its slaves filled, and `mul!` gives `Cᵀ J C dx` on the masters and
+`d dx[s]` on each slave `s` (`d`, the slave diagonal of its field: `slave_diagonal`, or 1).
 """
 mutable struct MatrixFreeJacobian{TP,GD,BF}
     op::KernelOperator       # rebound by `jacobian!` when the operator is `update`d (same structure)
@@ -38,12 +40,12 @@ mutable struct MatrixFreeJacobian{TP,GD,BF}
     nthreads::Int
     Afb::Union{Nothing,SparseMatrixCSC{Float64,Int}}   # Gridap-assembled part (hybrid fallback)
     x::Vector{Float64}       # copy of the state of the last `prepare!` (read by the preconditioner slots; a copy, so that
-                             # the Newton updating its state in place does not make it disagree with the tangents)
+                             # the Newton updating its state in place does not make it disagree with the tangents);
+                             # with constraints, the state with its slaves filled
+    cdx::Vector{Float64}     # constraints: C dx, the increment with its slaves filled (empty without constraints)
 end
 
 function MatrixFreeJacobian(op::KernelOperator)
-    op.condensation === nothing ||
-        throw(ArgumentError("HyperFEMKernels: the matrix-free Jacobian is not available yet with constraints between dofs"))
     by_regions(op.regions, length(field_spaces(op.U))) && single_region(op, "the matrix-free Jacobian")
     value_type(op) === Float64 || throw(ArgumentError("HyperFEMKernels: the matrix-free Jacobian does not support " *
                                                       "complex-valued spaces yet: use `jacobian = :assembled`"))
@@ -73,7 +75,7 @@ function MatrixFreeJacobian(op::KernelOperator)
     end
     Afb = isempty(op.fallback.jtrians) ? nothing : fallback_pattern(op.fallback, op.U, op.V, op.jac)
     bufs = map((g, tp) -> [apply_buffers(g, tp, op.ndl) for _ in 1:op.nthreads], Tuple(op.jgroups), Tuple(tps))
-    MatrixFreeJacobian(op, Tuple(tps), Tuple(data), bufs, op.nthreads, Afb, Float64[])
+    MatrixFreeJacobian(op, Tuple(tps), Tuple(data), bufs, op.nthreads, Afb, Float64[], Float64[])
 end
 
 nslots(::Group{NSV,NSU}) where {NSV,NSU} = (NSV, NSU)
@@ -144,6 +146,8 @@ Algebra.symbolic_setup(ls::Algebra.LinearSolver, ::MatrixFreeJacobian) =
 "Evaluate tangents and geometry at the state `x` (once per Newton iteration)."
 function prepare!(mf::MatrixFreeJacobian, x::AbstractVector)
     op = mf.op
+    c = op.condensation
+    c === nothing || (x = filled_state!(c, op, x))       # a buffer of the operator: copied to `mf.x` below
     length(mf.x) == length(x) || (mf.x = zeros(length(x)))
     copyto!(mf.x, x)
     dvals = refresh_dirichlet_values!(op)
@@ -251,6 +255,28 @@ end
 function LinearAlgebra.mul!(y::AbstractVector, mf::MatrixFreeJacobian, dx::AbstractVector)
     length(mf.x) == size(mf, 2) ||
         error("HyperFEMKernels: the MatrixFreeJacobian has not been prepared (call prepare!(mf, x) or jacobian!(mf, op, x) first)")
+    c = mf.op.condensation
+    c === nothing ? apply!(y, mf, dx) : constrained_mul!(y, mf, dx, c)
+end
+
+# `y = Cᵀ J C dx` on the masters, the slave diagonal on the slaves (zero slave entries of a condensed right-hand side
+# stay zero in a Krylov solve)
+function constrained_mul!(y::AbstractVector, mf::MatrixFreeJacobian, dx::AbstractVector, c::Condensation)
+    w = mf.cdx
+    length(w) == length(dx) || (w = mf.cdx = zeros(length(dx)))
+    copyto!(w, dx)
+    fill_slaves!(w, c, nothing, true)
+    apply!(y, mf, w)
+    condense_vector!(y, c)
+    @inbounds for k in eachindex(c.slaves)
+        d = c.diagonal[c.field[k]]
+        s = c.slaves[k]
+        y[s] = (isnan(d) ? 1.0 : d) * dx[s]
+    end
+    y
+end
+
+function apply!(y::AbstractVector, mf::MatrixFreeJacobian, dx::AbstractVector)
     fill!(y, 0.0)
     op = mf.op
     for (gi, g) in enumerate(op.jgroups)

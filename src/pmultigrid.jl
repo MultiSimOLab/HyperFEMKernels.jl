@@ -168,6 +168,7 @@ between.
 """
 function update_levels!(lv::PLevels, mf::MatrixFreeJacobian)
     _prepared(mf)
+    no_constraints(mf.op, "PMultigrid")
     op = mf.op
     lv.nupdate += 1
     nf = sum(num_free_dofs, field_spaces(lv.U))
@@ -286,6 +287,7 @@ end
 
 function preconditioner_setup(p::PMultigrid, mf::MatrixFreeJacobian)
     _prepared(mf)
+    no_constraints(mf.op, "PMultigrid")
     lv = PLevels(p.spaces, mf.op.res, mf.op.jac; coarse_solver=p.coarse, coarse_every=p.coarse_every, nthreads=mf.nthreads)
     update_levels!(lv, mf)
     mfs = (mf, map(ml -> ml.mf, lv.mlevels)...)

@@ -268,6 +268,11 @@ function slave_scales!(c::Condensation, nz, diag::Vector{Int32})
     nothing
 end
 
+"An error for the preconditioners that read the diagonal or the levels of an operator without its constraints."
+no_constraints(op, what::String) = op.condensation === nothing ||
+    throw(ArgumentError("HyperFEMKernels: $what does not take constraints between dofs (hanging nodes) yet: use " *
+                        "LaggedAssembled, which assembles the condensed matrix"))
+
 "`b ← Cᵀ b`, zero on the slaves."
 function condense_vector!(b::AbstractVector, c::Condensation)
     @inbounds for k in eachindex(c.slaves)
