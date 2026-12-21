@@ -187,7 +187,9 @@ bytes_of(f!, args...) = (f!(args...); @allocated f!(args...))
             xa .-= jacobian(opa, xa) \ residual(opa, xa)
             b = residual(opm, xm)
             jacobian!(mfm, opm, xm)
-            xm .-= mf_solve(ls, mfm, b)[1]
+            dx = zeros(n)                                         # (this file runs without the solvers' test helpers)
+            solve!(dx, numerical_setup(symbolic_setup(ls, mfm), mfm), b)
+            xm .-= dx
         end
         @test norm(residual(opa, xa)) < 1e-9 && reldiff(xm, xa) < 1e-8
         @test_throws ArgumentError HK.preconditioner_setup(BlockJacobi(), mfm)
