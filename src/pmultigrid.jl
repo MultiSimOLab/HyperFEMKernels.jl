@@ -230,7 +230,8 @@ num_dirichlet_dofs_total(U::FESpace) = sum(num_dirichlet_dofs, field_spaces(U); 
 """
     PMultigrid(spaces; smoother = Chebyshev(), coarse = LUSolver(), coarse_every = 1)
 
-Preconditioner slot of `MatrixFreeSolver`: one V-cycle of p-multigrid on the levels `spaces` (`(U, V)` per level,
+Preconditioner slot of `MatrixFreeSolver` (not yet with constraints between dofs: an error): one V-cycle of
+p-multigrid on the levels `spaces` (`(U, V)` per level,
 finest first — the first is the working space of the Newton; see `PLevels`). On every level but the coarsest:
 pre-smoothing from zero with `smoother` (Chebyshev on the block-preconditioned tangent), restriction of the residual,
 the coarser level, prolongation of its correction, post-smoothing with the same polynomial; on the coarsest (assembled)

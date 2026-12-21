@@ -163,7 +163,7 @@ bytes_of(f!, args...) = (f!(args...); @allocated f!(args...))
         jacobian!(mf, mf.op, x)
         n = length(x)
         M = reduce(hcat, (mf * (1:n .== j) for j in 1:n))
-        @test reldiff(M, Matrix(A)) < TOL
+        @test reldiff(M, Matrix(A)) < 1e-10                       # matrix-free vs assembled: ~1e-12
         dx = randn(n)
         y = mf * dx
         x2, dx2 = copy(x), copy(dx)
@@ -192,6 +192,25 @@ bytes_of(f!, args...) = (f!(args...); @allocated f!(args...))
         @test norm(residual(opa, xa)) < 1e-9 && reldiff(xm, xa) < 1e-8
         @test_throws ArgumentError HK.preconditioner_setup(BlockJacobi(), mfm)
         @test_throws ArgumentError HK.preconditioner_setup(PMultigrid([(U, V), (U, V)]), mfm)
+    end
+
+    @testset "matrix-free: two fields, the second without constraints" begin
+        model = CartesianDiscreteModel((0, 1, 0, 1), (6, 5))
+        dΩ = Measure(Triangulation(model), 4)
+        V = TestFESpace(model, ReferenceFE(lagrangian, Float64, 2); dirichlet_tags="boundary")
+        W = TestFESpace(model, ReferenceFE(lagrangian, Float64, 1); dirichlet_tags="tag_1")
+        U = TrialFESpace(V, x -> x[1] * x[2] + 1)
+        Y, X = MultiFieldFESpace([V, W]), MultiFieldFESpace([U, TrialFESpace(W, 0.5)])
+        res((u, φ), (v, w)) = ∫(∇(v) ⋅ ((1 + u * u) * ∇(u)) + ∇(w) ⋅ ∇(φ) + 0.3 * (w * u) + φ * v - v)dΩ
+        jac((u, φ), (du, dφ), (v, w)) = ∫(∇(v) ⋅ ((1 + u * u) * ∇(du)) + ∇(v) ⋅ ((2 * u * du) * ∇(u)) +
+                                          ∇(w) ⋅ ∇(dφ) + 0.3 * (w * du) + dφ * v)dΩ
+        cs = (handmade_constraints(U), nothing)
+        x = randx(X; scale=0.3)
+        A = jacobian(KernelOperator(res, jac, X, Y; constraints=cs, slave_diagonal=2.0), x)
+        mf = allocate_jacobian(KernelOperator(res, jac, X, Y; constraints=cs, slave_diagonal=2.0, jacobian=:matrixfree), x)
+        jacobian!(mf, mf.op, x)
+        n = length(x)
+        @test reldiff(reduce(hcat, (mf * (1:n .== j) for j in 1:n)), Matrix(A)) < 1e-10   # matrix-free vs assembled: ~1e-12
     end
 
     @testset "empty_caches!" begin
