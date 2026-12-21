@@ -102,7 +102,8 @@ preconditioner_builds(st::LaggedAssembledState) = st.nbuild
 """
     BlockJacobi()
 
-Preconditioner slot: the inverse of the nodal block diagonal of the tangent, per field (the
+Preconditioner slot (not yet with constraints between dofs: an error) — the inverse of the nodal block diagonal of
+the tangent, per field (the
 `nc × nc` block of the components of each node of a vector field, the diagonal entry of a scalar
 one; couplings between fields are dropped). The blocks are gathered from the element tangents by a
 kernel that scatters only the diagonal blocks (no sparsity pattern, `nc² × nodes` storage) at
@@ -372,7 +373,7 @@ Jacobian), a preconditioner state (`ldiv!`) or `nothing`. Ritz values lie inside
 spectrum's convex hull, so `λmax` is an estimate from below: the Chebyshev–Jacobi smoother of the
 p-multigrid (S4) inflates it (×1.1, as PETSc/hypre) and takes a fraction of it as the lower end.
 An exact preconditioner (`J P⁻¹ = I`) breaks the Arnoldi process down at the first step; then
-`(1.0, 1.0)` is returned.
+`(1.0, 1.0)` is returned. With constraints between dofs a start with nonzero slaves also sees the slave diagonal.
 """
 # a preconditioner slot (`BlockJacobi()`, `LaggedAssembled(...)`): its state at the prepared Jacobian
 eigenvalue_bounds(mf::MatrixFreeJacobian, prec::OperatorPreconditioner; kwargs...) =
