@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.3.3
+
+The matrix-free Jacobian with constraints between dofs (hanging nodes), clear errors for the preconditioners that do
+not take them yet, and `empty_caches!` for mesh changes (#122). Only additions; nothing changes without constraints.
+
 - **The matrix-free Jacobian with constraints between dofs.** `KernelOperator(…; jacobian = :matrixfree,
   constraints = c)` is accepted: `prepare!` evaluates the tangents at the state with the slaves filled and `mul!` gives
   `Cᵀ J C dx` on the masters and `d · dx[s]` on the slaves (`d = slave_diagonal`, 1 by default), computed on the fly
@@ -9,13 +14,19 @@
   `LaggedAssembled` assembles the condensed matrix; `BlockJacobi` (and so `Chebyshev`) and `PMultigrid` give a clear
   error with constraints. New public (not exported) `empty_caches!()`: drops the geometry tables of the states kept by
   triangulation, for mesh changes. Without constraints nothing changes. Only additions.
+
+## 0.3.2
+
+Constraints between dofs for hanging nodes (#120), integrals on triangulations without cells skipped (#118, #119),
+`update_residual` public (#117). No breaking changes.
+
 - **Constraints between dofs (hanging nodes): `constraints = c` in `KernelOperator` and `AffineKernelOperator`.**
   `residual!`, `jacobian!` and `assemble_matrix_and_vector!` give the condensed system (`Cᵀ r`, `Cᵀ J C`,
   `Cᵀ (b − K x⁰)`) on the full vector, evaluated at the state with the slaves filled; slave rows and columns hold only a
   diagonal (`slave_diagonal`, by default the mean of the assembled slave diagonals of each field). New public names
   (not exported): `DofConstraints`, `fill_slaves!`. Any object with the fields `slaves`, `masters`, `weights` is
   accepted (HyperFEM's `hanging_constraints`). Without constraints nothing changes (same code path, pattern and
-  results). Not yet with `jacobian = :matrixfree`. New public API, only additions: version 0.3.2.
+  results). Not yet with `jacobian = :matrixfree` (0.3.3 adds it). New public API, only additions (#120).
 - A measure on a triangulation without cells (e.g. a tag with no faces) is no longer a hybrid fallback: its integrals
   are skipped when the weak form is read, with no warning, and the Jacobian keeps its pattern by field blocks. Before,
   each one was a fallback with a warning (`BoundsError` on the first cell), which reserved every block between fields.
@@ -26,7 +37,7 @@
   the future this also covers the parts of a distributed mesh without those cells (the package does not run on
   distributed meshes yet) (#118).
 - `update_residual(op, res)` is declared `public` (HyperFEM uses it for the explicit stages of `TransientModel`), with a
-  test of its own and the type of its result documented.
+  test of its own and the type of its result documented (#117).
 - Docs: with several Julia threads, set `OPENBLAS_THREAD_TIMEOUT=20` before starting Julia (user guide); the
   performance gate sets it in its measuring processes and reports it.
 
