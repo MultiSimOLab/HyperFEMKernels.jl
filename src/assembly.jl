@@ -512,7 +512,10 @@ default, `0` for a mass matrix; by default the mean of `|A[s,s]|` over the slave
 over all the slaves for a field whose mean is zero, such as a pressure without a diagonal block, and 1 when that is
 zero too). With a positive diagonal a solve on the full vector gives zero slaves: [`fill_slaves!`](@ref) gives
 their values. `check` and `allocations` do not take constrained operators. The pattern holds the master–master entries the
-condensation adds. Masters and slaves are dofs of the same field. Not with `jacobian = :matrixfree` yet.
+condensation adds. Masters and slaves are dofs of the same field. With `jacobian = :matrixfree` the
+[`MatrixFreeJacobian`](@ref) applies `Cᵀ J C` and the slave diagonal (`slave_diagonal`, or 1 by default: there is no
+`A[s,s]` to average; a Krylov solve with a condensed right-hand side never reaches the slaves, so the value does not
+change it); `BlockJacobi`, `Chebyshev` and `PMultigrid` do not take it yet, `LaggedAssembled` does.
 
 Not reentrant: the element buffers live in the compiled groups (`GroupWork`) and are shared by the
 operators that `update` derives through its fast path, so the same operator, or two operators derived
@@ -882,8 +885,6 @@ function KernelOperator(res, jac, U::FESpace, V::FESpace; nthreads::Int=Threads.
     jacobian in (:assembled, :matrixfree) || throw(ArgumentError("HyperFEMKernels: jacobian must be :assembled or :matrixfree (got :$jacobian)"))
     check_nthreads(nthreads)
     cond = condensation(constraints, slave_diagonal, U, V, eltype(get_vector_type(U)))
-    cond !== nothing && jacobian === :matrixfree &&
-        throw(ArgumentError("HyperFEMKernels: jacobian = :matrixfree is not available yet with constraints between dofs"))
     Us, Vs = field_spaces(U), field_spaces(V)
     length(Us) == length(Vs) || error("HyperFEMKernels: test and trial spaces have different numbers of fields")
     if U isa MultiFieldFESpace

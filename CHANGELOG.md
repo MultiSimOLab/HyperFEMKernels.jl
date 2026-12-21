@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **The matrix-free Jacobian with constraints between dofs.** `KernelOperator(…; jacobian = :matrixfree,
+  constraints = c)` is accepted: `prepare!` evaluates the tangents at the state with the slaves filled and `mul!` gives
+  `Cᵀ J C dx` on the masters and `d · dx[s]` on the slaves (`d = slave_diagonal`, 1 by default), computed on the fly
+  from the condensation of the operator (0–3 % over the product without constraints at a few per cent of slaves).
+  `LaggedAssembled` assembles the condensed matrix; `BlockJacobi` (and so `Chebyshev`) and `PMultigrid` give a clear
+  error with constraints. New public (not exported) `empty_caches!()`: drops the geometry tables of the states kept by
+  triangulation, for mesh changes. Without constraints nothing changes. Only additions: version 0.3.3.
 - **Constraints between dofs (hanging nodes): `constraints = c` in `KernelOperator` and `AffineKernelOperator`.**
   `residual!`, `jacobian!` and `assemble_matrix_and_vector!` give the condensed system (`Cᵀ r`, `Cᵀ J C`,
   `Cᵀ (b − K x⁰)`) on the full vector, evaluated at the state with the slaves filled; slave rows and columns hold only a

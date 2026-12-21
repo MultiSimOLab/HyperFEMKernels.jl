@@ -136,6 +136,73 @@ bytes_of(f!, args...) = (f!(args...); @allocated f!(args...))
               reldiff(bcz, Cz' * (bz - Kz * x0z)) < TOL
     end
 
+    # The matrix-free operator: the columns of the condensed Jacobian, the slaves of the state and of the increment not
+    # read, the same bits with one or four threads; a Newton loop with GMRES and the lagged condensed matrix gives the
+    # solution of the assembled operator; BlockJacobi (and so Chebyshev) and PMultigrid refuse them
+    @testset "matrix-free: $name" for (name, order, vec) in (("Q1 scalar", 1, false), ("Q2 vector", 2, true))
+        model = CartesianDiscreteModel((0, 1, 0, 1), (6, 5))
+        dΩ = Measure(Triangulation(model), 2order + 2)
+        if vec
+            V = TestFESpace(model, ReferenceFE(lagrangian, VectorValue{2,Float64}, order); dirichlet_tags="boundary")
+            U = TrialFESpace(V, x -> VectorValue(x[1], 1 - x[2]))
+            res = (u, v) -> ∫(∇(v) ⊙ ∇(u) - VectorValue(1.0, 0.5) ⋅ v)dΩ
+            jac = (u, du, v) -> ∫(∇(v) ⊙ ∇(du))dΩ
+        else
+            V = TestFESpace(model, ReferenceFE(lagrangian, Float64, order); dirichlet_tags="boundary")
+            U = TrialFESpace(V, x -> x[1] + 2x[2])
+            res = (u, v) -> ∫(∇(v) ⋅ ((1 + u * u) * ∇(u)) - f * v)dΩ
+            jac = (u, du, v) -> ∫(∇(v) ⋅ ((1 + u * u) * ∇(du)) + ∇(v) ⋅ ((2 * u * du) * ∇(u)))dΩ
+        end
+        c = handmade_constraints(U)
+        _, _, slaves = reference_condensation([c], U)
+        x = randx(U; scale=0.3)
+        op = KernelOperator(res, jac, U, V; nthreads=1, constraints=c, slave_diagonal=3.0)
+        A = jacobian(op, x)
+        mf = allocate_jacobian(KernelOperator(res, jac, U, V; nthreads=1, constraints=c, slave_diagonal=3.0,
+                                              jacobian=:matrixfree), x)
+        jacobian!(mf, mf.op, x)
+        n = length(x)
+        M = reduce(hcat, (mf * (1:n .== j) for j in 1:n))
+        @test reldiff(M, Matrix(A)) < TOL
+        dx = randn(n)
+        y = mf * dx
+        x2, dx2 = copy(x), copy(dx)
+        x2[slaves] .= 7.0; dx2[slaves] .= 7.0
+        jacobian!(mf, mf.op, x2)
+        @test (mf * dx2)[setdiff(1:n, slaves)] == y[setdiff(1:n, slaves)]
+        mfd = allocate_jacobian(KernelOperator(res, jac, U, V; constraints=c, jacobian=:matrixfree), x)
+        jacobian!(mfd, mfd.op, x)
+        @test (mfd * dx)[slaves] == dx[slaves]                    # default slave diagonal: 1
+        mf4 = allocate_jacobian(KernelOperator(res, jac, U, V; nthreads=4, constraints=c, slave_diagonal=3.0,
+                                               jacobian=:matrixfree), x)
+        jacobian!(mf4, mf4.op, x)
+        @test mf4 * dx == y
+
+        opa = KernelOperator(res, jac, U, V; constraints=c)
+        opm = KernelOperator(res, jac, U, V; constraints=c, jacobian=:matrixfree)
+        xa, xm = zeros(n), zeros(n)
+        mfm = allocate_jacobian(opm, xm)
+        ls = MatrixFreeSolver(; krylov=:gmres, rtol=1e-12, maxiter=500, preconditioner=LaggedAssembled(LUSolver(); every=2))
+        for _ in 1:8
+            xa .-= jacobian(opa, xa) \ residual(opa, xa)
+            b = residual(opm, xm)
+            jacobian!(mfm, opm, xm)
+            xm .-= mf_solve(ls, mfm, b)[1]
+        end
+        @test norm(residual(opa, xa)) < 1e-9 && reldiff(xm, xa) < 1e-8
+        @test_throws ArgumentError HK.preconditioner_setup(BlockJacobi(), mfm)
+        @test_throws ArgumentError HK.preconditioner_setup(PMultigrid([(U, V), (U, V)]), mfm)
+    end
+
+    @testset "empty_caches!" begin
+        t = Triangulation(CartesianDiscreteModel((0, 1, 0, 1), (4, 4)))
+        g = HK.geo_table(t, [Point(0.5, 0.5)])
+        @test HK.geo_table(t, [Point(0.5, 0.5)]) === g
+        HK.empty_caches!()
+        @test isempty(HK.GEO_CACHE)
+        @test HK.geo_table(t, [Point(0.5, 0.5)]).coords == g.coords
+    end
+
     @testset "skeleton term" begin
         model = CartesianDiscreteModel((0, 1, 0, 1), (6, 6))
         dΩ, dΛ = Measure(Triangulation(model), 4), Measure(SkeletonTriangulation(model), 4)
@@ -220,7 +287,6 @@ bytes_of(f!, args...) = (f!(args...); @allocated f!(args...))
         complex_weights = (slaves=Int32[2], masters=[Int32[3]], weights=[[0.5im]])
         @test_throws ArgumentError KernelOperator(p.res, p.jac, p.U, p.V; constraints=complex_weights)
         c = (slaves=Int32[2], masters=[Int32[3]], weights=[[0.5]])          # vectors of vectors are accepted
-        @test_throws ArgumentError KernelOperator(p.res, p.jac, p.U, p.V; constraints=c, jacobian=:matrixfree)
         @test_throws ArgumentError KernelOperator(p.res, p.jac, p.U, p.V; constraints=c, slave_diagonal=-1.0)
         op = KernelOperator(p.res, p.jac, p.U, p.V; constraints=c)
         @test_throws ArgumentError residual(op, complex.(randx(p.U)))      # the value type of the state is checked

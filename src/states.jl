@@ -266,7 +266,7 @@ evaluate_arg(a::CellState, x::CellPoint) = same_points(a.points, x) ? a.values :
 evaluate_arg(a::KernelState, x::CellPoint) = same_points(a.points, x) ? StateColumns(a.values) : evaluate(a, x)
 evaluate_arg(a::CellField, x::CellPoint) = evaluate(a, x)
 
-# geometry tables are O(cells): keep the last few, by triangulation and points
+# geometry tables are O(cells): keep the last few, by triangulation and points (`empty_caches!` drops them)
 const GEO_CACHE = Any[]
 const GEO_LOCK = ReentrantLock()
 function geo_table(trian::Triangulation, xq)
@@ -279,6 +279,15 @@ function geo_table(trian::Triangulation, xq)
         geo
     end
 end
+
+"""
+    empty_caches!()
+
+Drop the tables the package keeps between operators (the geometry of the states, by triangulation): after a mesh
+change, so that the meshes nobody uses any more can be freed. The tables of the meshes still in use are built again
+when needed; the results do not change.
+"""
+empty_caches!() = (lock(() -> empty!(GEO_CACHE), GEO_LOCK); nothing)
 
 "Show the generated pointwise function (debugging)."
 show_code(su::StateUpdate) = println(Base.remove_linenums!(deepcopy(su.expr)))
