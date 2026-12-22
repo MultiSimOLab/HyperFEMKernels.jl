@@ -59,9 +59,13 @@ end
 _prepared(mf::MatrixFreeJacobian) = length(mf.x) == size(mf, 2) ||
     error("HyperFEMKernels: the MatrixFreeJacobian has not been prepared (call jacobian!(mf, op, x) before the setup)")
 
+no_retarget(op) = op.pattern.target === nothing ||
+    throw(ArgumentError("HyperFEMKernels: LaggedAssembled is not available for an operator with `retarget!` (its matrix is in another numbering)"))
+
 function preconditioner_setup(p::LaggedAssembled, mf::MatrixFreeJacobian)
     _prepared(mf)
     op = mf.op
+    no_retarget(op)
     A = copy(sparsity_pattern(op))
     jacobian!(A, op, mf.x)
     ns = numerical_setup_state(symbolic_setup(p.solver, A), A, mf.x)
@@ -72,6 +76,7 @@ function preconditioner_update!(st::LaggedAssembledState, mf::MatrixFreeJacobian
     _prepared(mf)
     st.nupdate += 1
     op = mf.op
+    no_retarget(op)
     if !any(p -> p === op.pattern, st.patterns)        # rebound to an operator with another pattern object
         A0 = sparsity_pattern(op)
         if size(A0) == size(st.A) && A0.colptr == st.A.colptr && A0.rowval == st.A.rowval

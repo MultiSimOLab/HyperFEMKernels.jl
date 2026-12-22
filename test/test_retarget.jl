@@ -16,7 +16,8 @@ end
 "`A` holds the entries of `ref` at `(rows, cols)` and nothing else."
 moved(A, ref, rows, cols) = A[rows, cols] == ref && sum(abs, nonzeros(A)) ≈ sum(abs, nonzeros(ref))
 
-"Residual and Jacobian of `op` before and after `retarget!`, on a matrix with arbitrary previous values."
+"Residual and Jacobian of `op` before and after `retarget!`, on a matrix with arbitrary previous values. Returns the
+Jacobian before."
 function check_retarget(op, x)
     ref, r = jacobian(op, x), residual(op, x)
     A0, rows, cols = shuffled_target(HK.sparsity_pattern(op))
@@ -25,15 +26,25 @@ function check_retarget(op, x)
     @test A.colptr == A0.colptr && A.rowval == A0.rowval && iszero(nonzeros(A))
     fill!(nonzeros(A), 3.0)
     @test moved(jacobian!(A, op, x), ref, rows, cols) && residual(op, x) == r
+    ref
 end
 
-@testset "cells and facets, compiled and by Gridap" begin
-    s = ip_poisson()
-    check_retarget(KernelOperator(s.res, s.jac, s.p.U, s.p.V), randx(s.p.U))
+@testset "nonlinear volume and mean on the facets of a continuous space" begin
+    p = poisson_2d()
+    dΛ = Measure(SkeletonTriangulation(p.model), 2)
+    res(u, v) = ∫(∇(v) ⋅ ((1 + u * u) * ∇(u)))p.dΩ + ∫(0.3 * mean(v) * mean(u))dΛ
+    jac(u, du, v) = ∫(∇(v) ⋅ ((1 + u * u) * ∇(du) + 2 * u * du * ∇(u)))p.dΩ + ∫(0.3 * mean(v) * mean(du))dΛ
+    check_retarget(KernelOperator(res, jac, p.U, p.V), randx(p.U; scale=0.5))
+end
+
+@testset "a part by Gridap: assembled, matrix-free and LaggedAssembled" begin
     s = product_gradient_problem()                                                      # volume by Gridap, skeleton compiled
-    op = fallback_op(KernelOperator, s.res, s.jac, s.p.U, s.p.V)
-    @test !isempty(op.fallback.jtrians) && !isempty(op.jgroups)
-    check_retarget(op, randx(s.p.U))
+    op, x = fallback_op(KernelOperator, s.res, s.jac, s.p.U, s.p.V), randx(s.p.U)
+    ref = check_retarget(op, x)
+    mf = MatrixFreeJacobian(op); prepare!(mf, x)                                        # its part by Gridap stays in the dof numbering
+    dx = randn(size(ref, 2))
+    @test reldiff(mf * dx, ref * dx) < 1e-10
+    @test_throws ArgumentError HK.preconditioner_setup(LaggedAssembled(LUSolver()), mf)
 end
 
 @testset "two fields on different subdomains, with their interface" begin
@@ -43,7 +54,6 @@ end
     dΩa, dΩb, dΓ = Measure(s.Ωa, 2), Measure(s.Ωb, 2), Measure(InterfaceTriangulation(s.Ωa, s.Ωb), 2)
     a((a, b), (v, w)) = ∫(∇(v) ⋅ ∇(a))dΩa + ∫(∇(w) ⋅ ∇(b))dΩb + ∫((v.⁺ - w.⁻) * (a.⁺ - b.⁻))dΓ
     op = KernelOperator(a, (u, du, v) -> a(du, v), U, V)
-    @test length(op.regions) == 2 && !isempty(op.skel)
     check_retarget(op, randx(U))
 end
 

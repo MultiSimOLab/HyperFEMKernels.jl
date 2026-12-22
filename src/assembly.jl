@@ -364,7 +364,7 @@ function check_matrix(A::SparseMatrixCSC, p::Sparsity)
         cp == SparseArrays.getcolptr(A0) && rv == rowvals(A0) ||
             error("HyperFEMKernels: the matrix does not have the sparsity pattern of the operator (same size and number of " *
                   "nonzeros, other structure: was it allocated for an operator before an `update` that changed the coupled blocks? " *
-                  "allocate it again with `allocate_jacobian`)")
+                  "allocate it again with `allocate_jacobian`, after calling `retarget!` again if the old pattern was retargeted)")
         _forget_dead!(p.checked)
         push!(p.checked, (WeakRef(cp), WeakRef(rv)))
     end
@@ -835,7 +835,7 @@ end
 function fallback_jacobian!(A, op, x)
     isempty(op.fallback.jtrians) && return A
     bump!(:fallback_assemblies)
-    assemble_matrix_add!(in_dof_numbering(A, op.pattern), op.fallback.assem, collect_cell_matrix(op.U, op.V, fallback_jacobian_dc(op, x)))
+    assemble_matrix_add!(A, op.fallback.assem, collect_cell_matrix(op.U, op.V, fallback_jacobian_dc(op, x)))
     A
 end
 
@@ -1115,17 +1115,22 @@ end
 
 Assemble the Jacobian of `op` into matrices with the structure of `A0`, in another numbering: the entry of the free
 dofs `(i, j)` goes to `(rows[i], cols[j])`. `A0` holds at least the entries of `sparsity_pattern(op)` in the new
-numbering and can have more rows, columns and entries (they stay zero). `rows[i]` (`cols[j]`) can be 0 for a dof without
-entries. This serves a matrix whose layout is imposed from outside (e.g. the local matrix of a distributed one),
+numbering and can have more rows, columns and entries (they stay zero). This serves a matrix whose layout is imposed from outside (e.g. the local matrix of a distributed one),
 without a second matrix and a copy.
 
 Only the matrix changes: residuals, loads and unknowns keep the numbering of the spaces. From then on
 `sparsity_pattern(op)` and `allocate_jacobian` have the structure of `A0` (its index arrays are shared, not copied; its
-values are not read), and a matrix allocated before is rejected. It holds for every operator that shares the pattern
-(`same_pattern`), before or after it by `update`; an `update` that changes the pattern goes back to the numbering of the
-spaces, so call it again when `same_pattern` is false.
+values are not read). A matrix allocated before is accepted only if it has that structure (as when `A0` is the old
+pattern under a permutation): it then receives the new numbering. Residual and Jacobian are in different numberings, so
+a standard Newton solver (`solve!` of Gridap, `residual_and_jacobian!` followed by a solve) gives wrong results: the
+caller maps the vectors. It holds for every operator that shares the pattern (`same_pattern`), before or after it by
+`update`; an `update` that changes the pattern goes back to the numbering of the spaces, so call it again when
+`same_pattern` is false. An operator assembled entirely by Gridap (`gridap_operator`) gets a new pattern at every
+`update`, so it loses the new numbering each time.
 
-Once per pattern. Not available with `jacobian = :matrixfree` or `constraints`.
+Once per pattern. Not available with `jacobian = :matrixfree`, `constraints` or the `LaggedAssembled` preconditioner
+(it assembles in the numbering of the spaces). `rows[i] ≤ 0` (`cols[j] ≤ 0`) marks a dof without entries (as the `-1`
+of GridapDistributed).
 """
 function retarget!(op::KernelOperator, A0::SparseMatrixCSC{<:Any,Int}, rows::AbstractVector{<:Integer}, cols::AbstractVector{<:Integer})
     op.jacobian === :assembled ||
@@ -1145,16 +1150,16 @@ function retarget!(op::KernelOperator, A0::SparseMatrixCSC{<:Any,Int}, rows::Abs
     op
 end
 
-"The indices given to `retarget!`, checked: one per dof, in the matrix (or 0), all different."
+"The indices given to `retarget!`, checked: one per dof, in the matrix (or ≤ 0: absent, stored as 0), all different."
 function target_indices(ids, ndofs::Int, n::Int, what::String)
     length(ids) == ndofs || throw(DimensionMismatch("HyperFEMKernels: retarget! needs one $what per dof ($ndofs; got $(length(ids)))"))
     seen = falses(n)
     for i in ids
-        i == 0 && continue
+        i <= 0 && continue
         1 <= i <= n && !seen[i] || throw(ArgumentError("HyperFEMKernels: retarget! got the $what $i twice or outside the matrix ($n)"))
         seen[i] = true
     end
-    collect(Int32, ids)
+    Int32[max(i, 0) for i in ids]
 end
 
 "Position in the nonzeros of `A0` of each nonzero of `old`."
@@ -1394,7 +1399,10 @@ function assemble_jacobian!(A::SparseMatrixCSC, op::KernelOperator, x::AbstractV
     for g in op.jgroups
         run_cells!(Val(:jac), nothing, nonzeros(A), op, g, x, dvals)   # the nonzeros (a heap vector: no boxing per group)
     end
-    fallback_jacobian!(A, op, x)
+    # renumbered here, not in `fallback_jacobian!`: the matrix-free fallback (`Afb`) stays in the dof numbering. The
+    # wrapper only when there is a fallback: building it allocates
+    isempty(op.fallback.jtrians) || fallback_jacobian!(in_dof_numbering(A, op.pattern), op, x)
+    A
 end
 
 function Algebra.residual_and_jacobian!(b::AbstractVector, A::AbstractMatrix, op::KernelOperator, x::AbstractVector)
