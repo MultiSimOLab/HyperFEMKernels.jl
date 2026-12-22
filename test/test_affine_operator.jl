@@ -6,7 +6,7 @@
 # changed in place, `l = nothing`, a skeleton term in `l`, a factorised Jacobian, Dirichlet values on the second
 # field with absent blocks, a vector that is a `view`; skeleton and interface terms in `a` (real and complex), H(div)
 # fields, parts assembled by Gridap, `update(op, l)` (bit-identical to `update(op, a, l)`), `a = nothing`, and the
-# matrix-free error. No allocations: test_perf_invariants.jl.
+# matrix-free error; the abstract supertypes and `matches_pattern`. No allocations: test_perf_invariants.jl.
 
 "Matrix and vector of Gridap's `AffineFEOperator` (`l = nothing`: a zero load)."
 function gridap_affine(a, l, U, V, dΩ)
@@ -493,4 +493,21 @@ end
     pp = poisson_2d()
     msg = affine_error(() -> AffineKernelOperator((u, v) -> ∫(∇(v) ⋅ ∇(u))pp.dΩ, v -> ∫(v)pp.dΩ, pp.U, pp.V; jacobian=:matrixfree))
     @test occursin("matrix-free", msg) && occursin("KernelOperator", msg)
+end
+
+@testset "abstract supertypes and matches_pattern" begin
+    @test KernelOperator <: HK.AbstractKernelOperator <: Gridap.Algebra.NonlinearOperator
+    @test AffineKernelOperator <: HK.AbstractAffineKernelOperator
+    @test all(s -> Base.ispublic(HK, s) && !Base.isexported(HK, s), (:AbstractKernelOperator, :AbstractAffineKernelOperator, :matches_pattern))
+    p = poisson_2d()
+    op = KernelOperator(p.res, p.jac, p.U, p.V); x = zero_initial_guess(op)
+    A = allocate_jacobian(op, x); n = size(A, 1)
+    q = circshift(1:n, 1); B = A[q, q]                    # same size and number of nonzeros, other structure
+    @test HK.matches_pattern(A, op) && HK.matches_pattern(copy(A), op) && !HK.matches_pattern(B, op)
+    @test_throws ErrorException jacobian!(B, op, x)      # `check_matrix` still refuses it
+    mf = KernelOperator(p.res, p.jac, p.U, p.V; jacobian=:matrixfree)
+    @test HK.matches_pattern(allocate_jacobian(mf, x), mf) && HK.matches_pattern(A, mf)
+    a(u, v) = ∫(∇(v) ⋅ ∇(u))p.dΩ; l(v) = ∫(v)p.dΩ
+    aop = AffineKernelOperator(a, l, p.U, p.V); K, _ = allocate_matrix_and_vector(aop)
+    @test HK.matches_pattern(K, aop) && !HK.matches_pattern(B, aop) && !HK.matches_pattern(K, AffineKernelOperator(nothing, l, p.U, p.V))
 end

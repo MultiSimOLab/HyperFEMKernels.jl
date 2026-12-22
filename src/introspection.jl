@@ -84,6 +84,9 @@ parts assembled by Gridap changed), so a matrix allocated for `previous` can be 
 """
 same_pattern(op::KernelOperator, previous) = previous isa KernelOperator && op.pattern === previous.pattern
 
+matches_pattern(A::SparseMatrixCSC, op::KernelOperator) = (build_pattern!(op); has_pattern(A, op.pattern))
+matches_pattern(::MatrixFreeJacobian, ::KernelOperator) = true
+
 """
     HyperFEMKernels.forms(op) -> (res, jac)
 

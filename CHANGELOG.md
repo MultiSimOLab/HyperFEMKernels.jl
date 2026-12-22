@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Abstract supertypes of the operators (#128).** New public (not exported) `AbstractKernelOperator <:
+  NonlinearOperator` and `AbstractAffineKernelOperator`, supertypes of `KernelOperator` and `AffineKernelOperator`, so
+  that HyperFEM and a distributed operator dispatch on the family of the operator; and `matches_pattern(A, op)`, whether
+  `op` can assemble into `A` (the structure check of the assembly, as a `Bool`; `true` for a `MatrixFreeJacobian`).
+  Only additions.
+
 ## 0.3.3
 
 The matrix-free Jacobian with constraints between dofs (hanging nodes), clear errors for the preconditioners that do

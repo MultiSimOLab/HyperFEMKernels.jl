@@ -172,7 +172,7 @@ The compiled `KernelOperator` (residual `l`, Jacobian `a`) is the field `op.op`;
 `HyperFEMKernels.work_summary(op)`, `HyperFEMKernels.same_pattern(op, previous)` and `HyperFEMKernels.forms(op)`
 (`(a, l)`) read it.
 """
-struct AffineKernelOperator{A,L,O<:KernelOperator,T}
+struct AffineKernelOperator{A,L,O<:KernelOperator,T} <: AbstractAffineKernelOperator
     a::A
     l::L
     op::O
@@ -331,6 +331,8 @@ end
 sparsity_pattern(op::AffineKernelOperator) = sparsity_pattern(op.op)
 work_summary(op::AffineKernelOperator) = work_summary(op.op)
 same_pattern(op::AffineKernelOperator, previous) = previous isa AffineKernelOperator && same_pattern(op.op, previous.op)
+"Whether `op` can assemble its matrix into `A` (false without a bilinear form)."
+matches_pattern(A, op::AffineKernelOperator) = op.a !== nothing && matches_pattern(A, op.op)
 forms(op::AffineKernelOperator) = (op.a, op.l)
 
 function Base.show(io::IO, op::AffineKernelOperator)
