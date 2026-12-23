@@ -9,6 +9,8 @@ relative differences `(res = ‖b_k - b_g‖/‖b_g‖, jac = ‖A_k - A_g‖/�
 function check(res, jac, U, V, x::AbstractVector; op=KernelOperator(res, jac, U, V))
     op.condensation === nothing ||
         throw(ArgumentError("HyperFEMKernels: check compares with Gridap on the spaces without constraints: give the operator without them"))
+    op.pattern.target === nothing ||
+        throw(ArgumentError("HyperFEMKernels: check compares with Gridap in the numbering of the spaces: give an operator without retarget!"))
     x = convert(Vector{eltype(get_vector_type(U))}, x)       # Gridap needs the value type of the spaces
     gop = get_algebraic_operator(FEOperator(res, jac, U, V))
     bg = Algebra.residual(gop, x)

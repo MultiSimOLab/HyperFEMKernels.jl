@@ -7,6 +7,11 @@
   that HyperFEM and a distributed operator dispatch on the family of the operator; and `matches_pattern(A, op)`, whether
   `op` can assemble into `A` (the structure check of the assembly, as a `Bool`; `true` for a `MatrixFreeJacobian`).
   Only additions.
+- New public (not exported) `retarget!(op, A0, rows, cols)`: assemble the Jacobian of a `KernelOperator` or an
+  `AffineKernelOperator` directly into matrices with the structure of `A0`, in another numbering of the rows and columns
+  (also the parts assembled by Gridap). For matrices whose layout is imposed from outside, such as the local matrix of
+  a distributed one, without a second matrix and a copy. Not available with `jacobian = :matrixfree`, `constraints` or
+  `LaggedAssembled`. Only additions; nothing changes without it.
 
 ## 0.3.3
 
