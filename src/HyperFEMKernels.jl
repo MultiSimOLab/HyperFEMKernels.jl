@@ -65,6 +65,7 @@ export AffineKernelOperator, allocate_matrix_and_vector, assemble_matrix_and_vec
 # Not exported, but part of the API (stable names): diagnostics, and the hooks of the matrix-free solver used by HyperFEM
 public work_summary, counters, reset_counters!, read_env_settings!, same_pattern, forms, update_residual, retarget!
 public DofConstraints, fill_slaves!, empty_caches!
+public AbstractKernelOperator, AbstractAffineKernelOperator, matches_pattern
 public MatrixFreeSolverNS, linear_converged, linear_iterations, linear_indefinite, set_tolerance!, tolerance,
        preconditioner_builds, numerical_setup_state, numerical_setup_state!
 
@@ -78,6 +79,7 @@ include("linearmaps.jl")
 include("factorforms.jl")
 include("kernels.jl")
 include("constraints.jl")
+include("operators.jl")
 include("assembly.jl")
 include("coloring.jl")
 include("regions.jl")

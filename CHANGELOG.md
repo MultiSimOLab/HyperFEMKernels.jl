@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Abstract supertypes of the operators (#128).** New public (not exported) `AbstractKernelOperator <:
+  NonlinearOperator` and `AbstractAffineKernelOperator`, supertypes of `KernelOperator` and `AffineKernelOperator`, so
+  that HyperFEM and a distributed operator dispatch on the family of the operator; and `matches_pattern(A, op)`, whether
+  `op` can assemble into `A` (the structure check of the assembly, as a `Bool`; `true` for a `MatrixFreeJacobian`).
+  Only additions.
 - New public (not exported) `retarget!(op, A0, rows, cols)`: assemble the Jacobian of a `KernelOperator` or an
   `AffineKernelOperator` directly into matrices with the structure of `A0`, in another numbering of the rows and columns
   (also the parts assembled by Gridap). For matrices whose layout is imposed from outside, such as the local matrix of

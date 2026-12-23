@@ -348,27 +348,33 @@ end
 Sparsity(spec=nothing) = Sparsity(nothing, Matrix{Int32}[], spec, NTuple{2,WeakRef}[], ReentrantLock(), nothing, nothing)
 
 """
-Check that `A` has the sparsity pattern of `p` (built) before writing its nonzeros through the positions of `p`.
-Two patterns with the same size and number of nonzeros can differ (a block exchanged for another of the same
-size), so the structure is compared, once per matrix: a matrix that passed is remembered by its column pointers
-and row indices (weak references) and the next assemblies only compare identities.
+Whether `A` has the sparsity pattern of `p` (built). Two patterns with the same size and number of nonzeros can differ
+(a block exchanged for another of the same size), so the structure is compared, once per matrix: a matrix that passed
+is remembered by its column pointers and row indices (weak references) and the next calls only compare identities.
 """
+function has_pattern(A::SparseMatrixCSC, p::Sparsity)
+    A0 = p.A0::SparseMatrixCSC{Float64,Int}
+    size(A) == size(A0) && nnz(A) == nnz(A0) || return false
+    rv, cp = rowvals(A), SparseArrays.getcolptr(A)
+    rv === rowvals(A0) && cp === SparseArrays.getcolptr(A0) && return true
+    lock(p.lock) do
+        any(((wc, wr),) -> wc.value === cp && wr.value === rv, p.checked) && return true
+        cp == SparseArrays.getcolptr(A0) && rv == rowvals(A0) || return false
+        _forget_dead!(p.checked)
+        push!(p.checked, (WeakRef(cp), WeakRef(rv)))
+        true
+    end
+end
+
+"Check that `A` has the sparsity pattern of `p` (built, see `has_pattern`) before writing its nonzeros through the positions of `p`."
 function check_matrix(A::SparseMatrixCSC, p::Sparsity)
+    has_pattern(A, p) && return A
     A0 = p.A0::SparseMatrixCSC{Float64,Int}
     size(A) == size(A0) && nnz(A) == nnz(A0) ||
         error("HyperFEMKernels: the matrix ($(size(A)), $(nnz(A)) nonzeros) does not have the sparsity pattern of the operator ($(size(A0)), $(nnz(A0)))")
-    rv, cp = rowvals(A), SparseArrays.getcolptr(A)
-    rv === rowvals(A0) && cp === SparseArrays.getcolptr(A0) && return A
-    lock(p.lock) do
-        any(((wc, wr),) -> wc.value === cp && wr.value === rv, p.checked) && return
-        cp == SparseArrays.getcolptr(A0) && rv == rowvals(A0) ||
-            error("HyperFEMKernels: the matrix does not have the sparsity pattern of the operator (same size and number of " *
-                  "nonzeros, other structure: was it allocated for an operator before an `update` that changed the coupled blocks? " *
-                  "allocate it again with `allocate_jacobian`, after calling `retarget!` again if the old pattern was retargeted)")
-        _forget_dead!(p.checked)
-        push!(p.checked, (WeakRef(cp), WeakRef(rv)))
-    end
-    A
+    error("HyperFEMKernels: the matrix does not have the sparsity pattern of the operator (same size and number of " *
+          "nonzeros, other structure: was it allocated for an operator before an `update` that changed the coupled blocks? " *
+          "allocate it again with `allocate_jacobian`, after calling `retarget!` again if the old pattern was retargeted)")
 end
 _forget_dead!(c) = filter!(((wc, wr),) -> wc.value !== nothing && wr.value !== nothing, c)
 "Remember `A` (a copy of the pattern of `p`) as checked."
@@ -524,7 +530,7 @@ from the same one, must not be assembled from two tasks at the same time (each a
 internally). A repeated `residual!`/`jacobian!` with one thread allocates nothing when the auxiliary data
 is evaluated by the engine.
 """
-mutable struct KernelOperator{R,J,US,VS} <: NonlinearOperator   # mutable: passed by reference (no boxing per group)
+mutable struct KernelOperator{R,J,US,VS} <: AbstractKernelOperator   # mutable: passed by reference (no boxing per group)
     const res::R
     const jac::J
     const U::US
