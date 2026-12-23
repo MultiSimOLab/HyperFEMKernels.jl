@@ -303,7 +303,7 @@ function fallback_affine!(A, b, op::AffineKernelOperator)
     v = get_fe_basis(V)
     am = op.a === nothing || isempty(fb.jtrians) ? DomainContribution() : restrict(op.a(get_trial_fe_basis(U), v), fb.jtrians)
     lv = op.l === nothing || isempty(fb.rtrians) ? DomainContribution() : restrict(op.l(v), fb.rtrians)
-    assemble_matrix_and_vector_add!(A, b, fb.assem, collect_cell_matrix_and_vector(U, V, am, lv, zero(U)))
+    assemble_matrix_and_vector_add!(in_dof_numbering(A, op.op.pattern), b, fb.assem, collect_cell_matrix_and_vector(U, V, am, lv, zero(U)))
     nothing
 end
 "The lift of `op` writing into `b` (the operator's own one when `b` has its type: no allocation)."
@@ -329,6 +329,7 @@ function FESpaces.assemble_vector!(b::AbstractVector, op::AffineKernelOperator)
 end
 
 sparsity_pattern(op::AffineKernelOperator) = sparsity_pattern(op.op)
+retarget!(op::AffineKernelOperator, A0::SparseMatrixCSC, rows, cols) = (check_matrix_form(op); retarget!(op.op, A0, rows, cols); op)
 work_summary(op::AffineKernelOperator) = work_summary(op.op)
 same_pattern(op::AffineKernelOperator, previous) = previous isa AffineKernelOperator && same_pattern(op.op, previous.op)
 forms(op::AffineKernelOperator) = (op.a, op.l)

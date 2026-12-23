@@ -343,8 +343,9 @@ mutable struct Sparsity
     const checked::Vector{NTuple{2,WeakRef}}   # (colptr, rowval) of matrices known to have this pattern (`check_matrix`)
     const lock::ReentrantLock
     plan::Any                    # `CondensationPlan` of the constraints of the operator, or `nothing`
+    target::Union{Nothing,NTuple{2,Vector{Int32}}}   # row and column in `A0` of each dof (`retarget!`), or `nothing`: the dof itself
 end
-Sparsity(spec=nothing) = Sparsity(nothing, Matrix{Int32}[], spec, NTuple{2,WeakRef}[], ReentrantLock(), nothing)
+Sparsity(spec=nothing) = Sparsity(nothing, Matrix{Int32}[], spec, NTuple{2,WeakRef}[], ReentrantLock(), nothing, nothing)
 
 """
 Check that `A` has the sparsity pattern of `p` (built) before writing its nonzeros through the positions of `p`.
@@ -363,7 +364,7 @@ function check_matrix(A::SparseMatrixCSC, p::Sparsity)
         cp == SparseArrays.getcolptr(A0) && rv == rowvals(A0) ||
             error("HyperFEMKernels: the matrix does not have the sparsity pattern of the operator (same size and number of " *
                   "nonzeros, other structure: was it allocated for an operator before an `update` that changed the coupled blocks? " *
-                  "allocate it again with `allocate_jacobian`)")
+                  "allocate it again with `allocate_jacobian`, after calling `retarget!` again if the old pattern was retargeted)")
         _forget_dead!(p.checked)
         push!(p.checked, (WeakRef(cp), WeakRef(rv)))
     end
@@ -1109,6 +1110,91 @@ function nonzero_positions(op::KernelOperator)
     isempty(p.nzpos) ? zeros(Int32, 0, 0) : p.nzpos[1]
 end
 
+"""
+    HyperFEMKernels.retarget!(op, A0::SparseMatrixCSC, rows, cols) -> op
+
+Assemble the Jacobian of `op` into matrices with the structure of `A0`, in another numbering: the entry of the free
+dofs `(i, j)` goes to `(rows[i], cols[j])`. `A0` holds at least the entries of `sparsity_pattern(op)` in the new
+numbering and can have more rows, columns and entries (they stay zero). This serves a matrix whose layout is imposed from outside (e.g. the local matrix of a distributed one),
+without a second matrix and a copy.
+
+Only the matrix changes: residuals, loads and unknowns keep the numbering of the spaces. From then on
+`sparsity_pattern(op)` and `allocate_jacobian` have the structure of `A0` (its index arrays are shared, not copied; its
+values are not read). A matrix allocated before is accepted only if it has that structure (as when `A0` is the old
+pattern under a permutation): it then receives the new numbering. Residual and Jacobian are in different numberings, so
+a standard Newton solver (`solve!` of Gridap, `residual_and_jacobian!` followed by a solve) gives wrong results: the
+caller maps the vectors. It holds for every operator that shares the pattern (`same_pattern`), before or after it by
+`update`; an `update` that changes the pattern goes back to the numbering of the spaces, so call it again when
+`same_pattern` is false. An operator assembled entirely by Gridap (`gridap_operator`) gets a new pattern at every
+`update`, so it loses the new numbering each time.
+
+Once per pattern. Not available with `jacobian = :matrixfree`, `constraints` or the `LaggedAssembled` preconditioner
+(it assembles in the numbering of the spaces). `rows[i] ≤ 0` (`cols[j] ≤ 0`) marks a dof without entries (as the `-1`
+of GridapDistributed).
+"""
+function retarget!(op::KernelOperator, A0::SparseMatrixCSC{<:Any,Int}, rows::AbstractVector{<:Integer}, cols::AbstractVector{<:Integer})
+    op.jacobian === :assembled ||
+        throw(ArgumentError("HyperFEMKernels: retarget! needs an assembled Jacobian (got jacobian = :$(op.jacobian))"))
+    op.condensation === nothing ||
+        throw(ArgumentError("HyperFEMKernels: retarget! is not available with constraints between dofs"))
+    p = build_pattern!(op)
+    p.target === nothing || throw(ArgumentError("HyperFEMKernels: the pattern of the operator was already retargeted"))
+    old = p.A0::SparseMatrixCSC{Float64,Int}
+    target = (target_indices(rows, size(old, 1), size(A0, 1), "row"), target_indices(cols, size(old, 2), size(A0, 2), "column"))
+    newpos = target_positions(old, A0, target...)              # it can throw: nothing is changed before
+    foreach(nzpos -> move_positions!(nzpos, newpos), p.nzpos)  # in place: the operators of `update` share these arrays
+    foreach(sd -> move_positions!(sd.nzpos, newpos), jacobian_skeletons(op.skel, op.jgroups))
+    empty!(p.checked)
+    p.A0 = SparseMatrixCSC(size(A0)..., SparseArrays.getcolptr(A0), rowvals(A0), zeros(nnz(A0)))
+    p.target = target
+    op
+end
+
+"The indices given to `retarget!`, checked: one per dof, in the matrix (or ≤ 0: absent, stored as 0), all different."
+function target_indices(ids, ndofs::Int, n::Int, what::String)
+    length(ids) == ndofs || throw(DimensionMismatch("HyperFEMKernels: retarget! needs one $what per dof ($ndofs; got $(length(ids)))"))
+    seen = falses(n)
+    for i in ids
+        i <= 0 && continue
+        1 <= i <= n && !seen[i] || throw(ArgumentError("HyperFEMKernels: retarget! got the $what $i twice or outside the matrix ($n)"))
+        seen[i] = true
+    end
+    Int32[max(i, 0) for i in ids]
+end
+
+"Position in the nonzeros of `A0` of each nonzero of `old`."
+function target_positions(old::SparseMatrixCSC, A0::SparseMatrixCSC, rows::Vector{Int32}, cols::Vector{Int32})
+    newpos = zeros(Int32, nnz(old))
+    rv, rv0, cp0 = rowvals(old), rowvals(A0), SparseArrays.getcolptr(A0)
+    for j in axes(old, 2), k in nzrange(old, j)
+        r, c = rows[rv[k]], cols[j]
+        r > 0 && c > 0 && (newpos[k] = stored_position(rv0, cp0[c], cp0[c+1] - 1, r))
+        newpos[k] > 0 || throw(ArgumentError("HyperFEMKernels: the matrix given to retarget! does not store the entry of the dofs ($(rv[k]), $j)"))
+    end
+    newpos
+end
+
+function move_positions!(nzpos::Matrix{Int32}, newpos::Vector{Int32})
+    Threads.@threads for e in eachindex(nzpos)
+        @inbounds k = nzpos[e]
+        k > 0 && (nzpos[e] = newpos[k])
+    end
+    nzpos
+end
+
+"A matrix that Gridap fills in the numbering of the spaces, stored in that of `retarget!` (the parts it assembles)."
+struct Renumbered{T,M<:AbstractMatrix{T}} <: AbstractMatrix{T}
+    A::M
+    rows::Vector{Int32}
+    cols::Vector{Int32}
+end
+Base.size(R::Renumbered) = (length(R.rows), length(R.cols))
+@inline Algebra.add_entry!(combine::Function, R::Renumbered, v, i, j) = add_entry!(combine, R.A, v, R.rows[i], R.cols[j])
+@inline Algebra.add_entry!(::Function, R::Renumbered, ::Nothing, i, j) = R
+
+"`A` as Gridap has to see it, to add entries in the numbering of the spaces."
+in_dof_numbering(A, p::Sparsity) = p.target === nothing ? A : Renumbered(A, p.target...)
+
 "Pattern and positions of one set of fields on every cell (`ncells` cells)."
 function sparsity(fields::Vector{FieldLayout}, ndl::Int, ncells::Int, nrows::Int, ncols::Int, extra=nothing; kw...)
     A0, nzpos = sparsity([Region(fields, ndl)], nrows, ncols, extra; kw...)
@@ -1313,7 +1399,10 @@ function assemble_jacobian!(A::SparseMatrixCSC, op::KernelOperator, x::AbstractV
     for g in op.jgroups
         run_cells!(Val(:jac), nothing, nonzeros(A), op, g, x, dvals)   # the nonzeros (a heap vector: no boxing per group)
     end
-    fallback_jacobian!(A, op, x)
+    # renumbered here, not in `fallback_jacobian!`: the matrix-free fallback (`Afb`) stays in the dof numbering. The
+    # wrapper only when there is a fallback: building it allocates
+    isempty(op.fallback.jtrians) || fallback_jacobian!(in_dof_numbering(A, op.pattern), op, x)
+    A
 end
 
 function Algebra.residual_and_jacobian!(b::AbstractVector, A::AbstractMatrix, op::KernelOperator, x::AbstractVector)

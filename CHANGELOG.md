@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New public (not exported) `retarget!(op, A0, rows, cols)`: assemble the Jacobian of a `KernelOperator` or an
+  `AffineKernelOperator` directly into matrices with the structure of `A0`, in another numbering of the rows and columns
+  (also the parts assembled by Gridap). For matrices whose layout is imposed from outside, such as the local matrix of
+  a distributed one, without a second matrix and a copy. Not available with `jacobian = :matrixfree`, `constraints` or
+  `LaggedAssembled`. Only additions; nothing changes without it.
+
 ## 0.3.3
 
 The matrix-free Jacobian with constraints between dofs (hanging nodes), clear errors for the preconditioners that do
