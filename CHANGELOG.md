@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.3.4
+
+Abstract supertypes of the operators and `matches_pattern`, so that HyperFEM and a distributed operator dispatch on
+the family of the operator (#128, #130). Only additions; nothing changes for serial users.
+
 - **Abstract supertypes of the operators (#128).** New public (not exported) `AbstractKernelOperator <:
   NonlinearOperator` and `AbstractAffineKernelOperator`, supertypes of `KernelOperator` and `AffineKernelOperator`, so
   that HyperFEM and a distributed operator dispatch on the family of the operator; and `matches_pattern(A, op)`, whether
